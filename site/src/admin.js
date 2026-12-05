@@ -1,11 +1,15 @@
 // Owner page. Reads the machine, and lets the owner wallet open or close the sale,
 // set the price and withdraw. Not linked from the main page.
+// Before there is a machine (a build with no contract address), it shows the "Create the machine" panel.
+// With a machine, the panel stays hidden until the owner asks for it (the button at the bottom, or /admin?create).
+// On a site that already runs a Base mainnet machine the panel is never offered.
 import { formatEther, parseEther } from 'viem';
 import { abi } from './abi.js';
 import * as chain from './chain.js';
 import * as wallet from './wallet.js';
 import { $, h } from './ui.js';
-import { addressUrl, chainInfo, contractAddress, txUrl } from './config.js';
+import { addressUrl, chainInfo, chainKey, contractAddress, preview, txUrl } from './config.js';
+import { panelMode, setupCreate } from './create.js';
 
 const A = { owner: null, machine: null, balance: null, session: null, busy: false };
 const same = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -21,7 +25,7 @@ function log(text, link) {
 function render() {
   $('adNet').textContent = chainInfo.label;
   const url = contractAddress && addressUrl(contractAddress);
-  $('adContract').replaceChildren(!contractAddress ? 'Not set. Add VITE_CONTRACT_ADDRESS and rebuild.' : url ? h('a', { href: url, target: '_blank', rel: 'noopener' }, contractAddress) : contractAddress);
+  $('adContract').replaceChildren(!contractAddress ? 'Not set yet. Create the machine above, then add its address in Cloudflare.' : url ? h('a', { href: url, target: '_blank', rel: 'noopener' }, contractAddress) : contractAddress);
   $('adOwner').textContent = A.owner || '...';
   $('adBalance').textContent = A.balance == null ? '...' : `${formatEther(A.balance)} ETH`;
   $('adPrice').textContent = A.machine ? `${formatEther(A.machine.price)} ETH` : '...';
@@ -119,4 +123,10 @@ $('adPriceForm').addEventListener('submit', (e) => {
   act(`Set the price to ${formatEther(wei)} ETH a pull?`, `The price is now ${formatEther(wei)} ETH.`, 'setPrice', [wei]);
 });
 
+// In preview mode there is no machine yet, so only the panel and a short note show.
+$('adLive').hidden = preview;
+$('adPreviewNote').hidden = !preview;
+// Once the site runs on a Base mainnet machine, the panel is not offered at all.
+const mode = panelMode({ chainKey, contractAddress, query: window.location.search });
+if (mode !== 'off') setupCreate({ show: mode === 'shown' });
 refresh();

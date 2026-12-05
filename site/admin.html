@@ -16,6 +16,76 @@
   <h1 class="admin-title">MACHINE ROOM</h1>
   <p class="admin-sub">Owner controls for The Machine. Only the owner wallet can use the buttons.</p>
 
+  <section class="admin-card create" id="adCreate" aria-labelledby="adCreateHead" hidden>
+    <h2 id="adCreateHead">Create the machine</h2>
+    <p class="create-intro">This puts The Machine on the network from your own wallet. The wallet pays a small network fee and asks you to approve. Your keys never leave it. The sale starts closed.</p>
+
+    <fieldset class="create-step" id="cwNetSet">
+      <legend>1. Pick the network</legend>
+      <div class="create-radios" id="cwNets"></div>
+      <p class="create-note">Do the free rehearsal on Base Sepolia first. Use Base only for the real launch.</p>
+    </fieldset>
+
+    <div class="create-warn" id="cwPrior" role="status" hidden>
+      <p id="cwPriorText"></p>
+      <button type="button" class="sbtn" id="cwRecheck" hidden>Check again</button>
+      <label><input type="checkbox" id="cwAnother"> <span id="cwAnotherText"></span></label>
+    </div>
+
+    <div class="create-step">
+      <h3>2. Connect your wallet</h3>
+      <p id="cwAccount">Not connected</p>
+      <div class="wlist" id="cwWallets"></div>
+      <button type="button" class="mbtn bl" id="cwConnect">CONNECT WALLET</button>
+    </div>
+
+    <form class="create-step create-form" id="cwForm" novalidate>
+      <h3>3. Check the details</h3>
+      <label for="cwOwner">Owner wallet</label>
+      <input id="cwOwner" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="0x..." aria-describedby="cwOwnerHint">
+      <p class="create-note" id="cwOwnerHint">It controls the machine and gets the money. It starts as your connected wallet.</p>
+      <p class="create-warn" id="cwSiteWarn" hidden></p>
+      <label for="cwBase">Card files address</label>
+      <input id="cwBase" autocomplete="off" spellcheck="false" autocapitalize="off" inputmode="url" placeholder="https://your-site/meta/" aria-describedby="cwBaseHint">
+      <p class="create-note" id="cwBaseHint">Your site address followed by /meta/. The cards point here.</p>
+      <label for="cwPrice">Price per pull in ETH</label>
+      <input id="cwPrice" autocomplete="off" inputmode="decimal" aria-describedby="cwPriceHint">
+      <p class="create-note" id="cwPriceHint">From 0.000001 to 0.1 ETH. You can change it later on this page.</p>
+      <span class="create-label">Card fingerprint</span>
+      <code class="create-prov" id="cwProv">...</code>
+      <p class="create-note">Built into this page from the card files. It can never change.</p>
+      <ul class="create-errors" id="cwErrors" role="alert" hidden></ul>
+      <button type="submit" class="mbtn bl" id="cwCheck">CHECK DETAILS</button>
+    </form>
+
+    <div class="create-step" id="cwReview" hidden>
+      <h3 id="cwReviewHead" tabindex="-1">4. Check what will be sent</h3>
+      <dl class="admin-dl" id="cwSummary"></dl>
+      <div class="create-warn" id="cwWarnBox" hidden>
+        <p><strong>Please read before you go on.</strong></p>
+        <ul class="create-warn-list" id="cwWarnList"></ul>
+        <label><input type="checkbox" id="cwWarnOk"> I read these warnings and the details are right.</label>
+      </div>
+      <div class="create-warn" id="cwMainnet" hidden>
+        <p><strong>This is real money and cannot be undone.</strong> The machine and its card fingerprint stay on Base for good.</p>
+        <div class="create-retype" id="cwRetypeBox" hidden>
+          <label for="cwRetype">The owner is not the connected wallet. To confirm the owner address is right, type its last 4 characters.</label>
+          <input id="cwRetype" maxlength="4" autocomplete="off" spellcheck="false" autocapitalize="off">
+        </div>
+        <label><input type="checkbox" id="cwMainnetOk"> I understand. Create it on Base.</label>
+      </div>
+      <h3>5. Create it</h3>
+      <button type="button" class="mbtn p" id="cwSend">CREATE THE MACHINE</button>
+      <button type="button" class="mbtn s" id="cwEdit">Change details</button>
+    </div>
+
+    <div class="create-status" id="cwStatus" aria-live="polite"></div>
+    <div class="create-step create-done" id="cwDone" hidden></div>
+  </section>
+
+  <p class="admin-card admin-preview-note" id="adPreviewNote" hidden>The owner controls (open and close the sale, price, withdraw) show here once the site has a machine address. That is Step 4 of the launch guide.</p>
+
+  <div class="admin-live" id="adLive">
   <section class="admin-card" aria-labelledby="adState">
     <h2 id="adState">The Machine</h2>
     <dl class="admin-dl">
@@ -55,6 +125,9 @@
     <h2 id="adLogHead">Results</h2>
     <ol class="admin-log" id="adLog" aria-live="polite"><li>Nothing yet.</li></ol>
   </section>
+  </div>
+
+  <button type="button" class="sbtn admin-create-show" id="adCreateShow" hidden>Create a new machine</button>
 </main>
 <script type="module" src="/src/admin.js"></script>
 </body>

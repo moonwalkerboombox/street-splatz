@@ -1,11 +1,12 @@
 // Runs once before the tests: start anvil, deploy the real contract with the real deploy script,
-// open the sale, build the site (once pointed at the contract, once in preview mode) and serve both.
+// open the sale, build the site (pointed at the contract, in preview mode, and the owner page test build
+// that may create a machine on anvil) and serve all three.
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rpc, send, writeState } from './chain.mjs';
-import { ANVIL_PORT, CHAIN_ID, LIVE_PORT, LIVE_URL, PREVIEW_PORT, RPC_URL } from './ports.mjs';
+import { ANVIL_PORT, CHAIN_ID, DEPLOY_PORT, DEPLOY_SITE_URL, LIVE_PORT, LIVE_URL, MAINNET_PORT, PREVIEW_PORT, RPC_URL } from './ports.mjs';
 import { serve } from './static-server.mjs';
 
 const site = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -13,7 +14,11 @@ const repo = join(site, '..');
 const contracts = join(repo, 'contracts');
 const foundry = (tool) => join(contracts, 'node_modules', '@foundry-rs', tool, 'bin.mjs');
 // The Foundry wrappers pick their tool from this variable if it is set, so never pass one along.
-const cleanEnv = (extra = {}) => { const env = { ...process.env, ...extra }; delete env.TARGET_TOOL; return env; };
+const cleanEnv = (extra = {}) => {
+  const env = { ...process.env, VITE_DEPLOY_ALLOW_ANVIL: '', ...extra };
+  delete env.TARGET_TOOL;
+  return env;
+};
 
 async function waitForAnvil() {
   for (let i = 0; i < 100; i++) {
@@ -69,8 +74,14 @@ export default async function globalSetup() {
 
     buildSite('.e2e/live', { VITE_CONTRACT_ADDRESS: address });
     buildSite('.e2e/preview', { VITE_CONTRACT_ADDRESS: '' });
+    // Only this build lets the owner page create a machine on anvil (deploy.spec.mjs).
+    buildSite('.e2e/deploy', { VITE_CONTRACT_ADDRESS: '', VITE_SITE_URL: DEPLOY_SITE_URL, VITE_DEPLOY_ALLOW_ANVIL: '1' });
+    // Like the finished site on Base mainnet (deploy.spec.mjs checks the owner page offers no panel there).
+    buildSite('.e2e/mainnet', { VITE_CHAIN: 'base', VITE_RPC_URL: '', VITE_CONTRACT_ADDRESS: address, VITE_SITE_URL: DEPLOY_SITE_URL });
     servers.push(await serve(join(site, '.e2e', 'live'), LIVE_PORT));
     servers.push(await serve(join(site, '.e2e', 'preview'), PREVIEW_PORT));
+    servers.push(await serve(join(site, '.e2e', 'deploy'), DEPLOY_PORT));
+    servers.push(await serve(join(site, '.e2e', 'mainnet'), MAINNET_PORT));
     console.log(`e2e: SplatzMachine at ${address} on anvil ${RPC_URL} (deploy gas ${deployGas}), site at ${LIVE_URL}`);
   } catch (err) {
     await teardown();

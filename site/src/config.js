@@ -4,11 +4,11 @@ import { getAddress, isAddress, parseEther } from 'viem';
 const CHAINS = {
   base: {
     id: 8453, label: 'Base', rpc: 'https://mainnet.base.org', explorer: 'https://basescan.org',
-    explorerName: 'Basescan',
+    explorerName: 'Basescan', blockscout: 'https://base.blockscout.com',
   },
   baseSepolia: {
     id: 84532, label: 'Base Sepolia', rpc: 'https://sepolia.base.org', explorer: 'https://sepolia.basescan.org',
-    explorerName: 'Basescan',
+    explorerName: 'Basescan', blockscout: 'https://base-sepolia.blockscout.com',
   },
   anvil: { id: 31337, label: 'Anvil', rpc: 'http://127.0.0.1:8545', explorer: '', explorerName: '' },
 };
@@ -21,6 +21,7 @@ if (rawAddress && !validAddress) {
   console.warn('VITE_CONTRACT_ADDRESS is not a valid address. Running in preview mode.');
 }
 
+export const chains = CHAINS;
 export const chainKey = key;
 export const chainInfo = CHAINS[key];
 export const contractAddress = validAddress ? getAddress(rawAddress) : null;
@@ -35,15 +36,25 @@ try { fiftyCents = parseEther((env.VITE_FIFTY_CENT_PRICE_ETH || '0.0003').trim()
 }
 export const fiftyCentPriceWei = fiftyCents && fiftyCents > 0n ? fiftyCents : null;
 
-export const chain = {
-  id: chainInfo.id,
-  name: chainInfo.label,
+// A viem chain object for one of the networks above.
+export const viemChain = (info) => ({
+  id: info.id,
+  name: info.label,
   nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
-  rpcUrls: { default: { http: [chainInfo.rpc] } },
-  blockExplorers: chainInfo.explorer
-    ? { default: { name: chainInfo.explorerName, url: chainInfo.explorer } }
+  rpcUrls: { default: { http: [info.rpc] } },
+  blockExplorers: info.explorer
+    ? { default: { name: info.explorerName, url: info.explorer } }
     : undefined,
-};
+});
+export const chain = viemChain(chainInfo);
+
+// The site address and card fingerprint this page was built with. The owner page uses them to fill in
+// the "Create the machine" form. Both are fixed by vite.config.js at build time.
+/* global __BUILD_SITE_URL__, __BUILD_PROVENANCE__, __BUILD_ALLOW_ANVIL__ */
+export const buildSiteUrl = typeof __BUILD_SITE_URL__ === 'string' ? __BUILD_SITE_URL__ : '';
+export const buildProvenance = typeof __BUILD_PROVENANCE__ === 'string' ? __BUILD_PROVENANCE__ : '';
+// Only the test build may create a machine on a local anvil chain. scripts/check-build-env.mjs refuses it elsewhere.
+export const allowAnvilDeploy = typeof __BUILD_ALLOW_ANVIL__ !== 'undefined' && __BUILD_ALLOW_ANVIL__ === true && key === 'anvil';
 
 export const txUrl = (hash) => (chainInfo.explorer ? `${chainInfo.explorer}/tx/${hash}` : null);
 export const addressUrl = (addr) => (chainInfo.explorer ? `${chainInfo.explorer}/address/${addr}` : null);

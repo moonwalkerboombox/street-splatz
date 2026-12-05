@@ -30,6 +30,9 @@ if (address && chain !== 'anvil' && !/^https:\/\//.test(siteUrl)) {
   problems.push('VITE_CONTRACT_ADDRESS is set but SITE_URL is not an https address. The card metadata would point at the wrong place. Set SITE_URL to the public site address, such as https://example.com.');
 }
 
+// The owner page can only create a machine on a local test chain in the e2e test build.
+if (get('VITE_DEPLOY_ALLOW_ANVIL')) problems.push('VITE_DEPLOY_ALLOW_ANVIL is for the automated tests only. Remove it.');
+
 const fiftyCents = get('VITE_FIFTY_CENT_PRICE_ETH');
 if (fiftyCents && !(/^\d*\.?\d+$/.test(fiftyCents) && Number(fiftyCents) > 0)) {
   problems.push(`VITE_FIFTY_CENT_PRICE_ETH is "${fiftyCents}". It must be an amount in ETH, such as 0.0003.`);

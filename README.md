@@ -17,6 +17,7 @@ All 100 cards are for sale. Nothing is held back. The pick uses public block dat
 | `scripts/deploy-local.mjs` | Deploys the contract to a local test chain for a rehearsal. |
 | `contracts/` | The `SplatzMachine` contract, its tests and the deploy script. Foundry is installed from npm. |
 | `contracts/DEPLOY.md` | The launch runbook. Start there when it is time to go live. |
+| `contracts/DEPLOY-ADVANCED.md` | The command line way to create the machine, publish its source and run the owner commands, for developers. |
 | `site/` | The website (Vite and viem). `index.html` is the machine. `admin.html` is the owner page at `/admin`. |
 | `site/e2e/` | End to end tests that drive the real built page against the real contract on a local chain. |
 | `site/public/_headers` | Cloudflare caching and cross site rules for the card files. |

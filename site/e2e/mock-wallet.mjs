@@ -7,6 +7,8 @@
 //   holdTx         the transaction request stays open (like a wallet popup) until holdTx is set false
 //   wrongChain     the wallet starts on Ethereum mainnet. onSwitch says what a switch request does:
 //                  'ok' switches, 'unknown' fails with 4902 until the chain is added, 'reject' is a user refusal
+//   txGas          a number: sends every transaction with this gas limit, so a test can make one fail on chain
+//   failTx         the transaction request fails with an error that is not a refusal (like a wallet that timed out)
 export function installMockWallet(cfg) {
   const realChain = '0x' + cfg.chainId.toString(16);
   const state = {
@@ -16,6 +18,8 @@ export function installMockWallet(cfg) {
     rejectConnect: !!cfg.rejectConnect,
     rejectTx: !!cfg.rejectTx,
     holdTx: !!cfg.holdTx,
+    txGas: cfg.txGas || null,
+    failTx: !!cfg.failTx,
     connected: false,
     known: !cfg.wrongChain || cfg.onSwitch !== 'unknown',
     requests: [],
@@ -68,8 +72,9 @@ export function installMockWallet(cfg) {
           if (state.rejectTx) throw fail(4001, 'User rejected the request.');
           while (state.holdTx) await new Promise((r) => setTimeout(r, 25));
           if (state.rejectTx) throw fail(4001, 'User rejected the request.');
+          if (state.failTx) throw fail(-32603, 'Request timed out.');
           if (state.chainId !== realChain) throw fail(4901, 'The wallet is on another chain.');
-          const hash = await forward(method, params);
+          const hash = await forward(method, state.txGas ? [{ ...params[0], gas: '0x' + state.txGas.toString(16) }] : params);
           state.sent.push(hash);
           return hash;
         }

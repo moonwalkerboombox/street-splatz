@@ -7,3 +7,10 @@ export const LIVE_URL = `http://127.0.0.1:${LIVE_PORT}`;
 export const PREVIEW_URL = `http://127.0.0.1:${PREVIEW_PORT}`;
 export const CHAIN_ID = 31337;
 export const HEADERS_PORT = Number(process.env.E2E_HEADERS_PORT || 4612);
+// The test build of the owner page that can create a machine on anvil. No contract address, an https site address.
+export const DEPLOY_PORT = Number(process.env.E2E_DEPLOY_PORT || 4613);
+export const DEPLOY_URL = `http://127.0.0.1:${DEPLOY_PORT}`;
+export const DEPLOY_SITE_URL = 'https://splatz.example';
+// A build set up like the finished site on Base mainnet. Its owner page must never offer the panel.
+export const MAINNET_PORT = Number(process.env.E2E_MAINNET_PORT || 4614);
+export const MAINNET_URL = `http://127.0.0.1:${MAINNET_PORT}`;

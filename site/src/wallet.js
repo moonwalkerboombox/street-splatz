@@ -31,10 +31,13 @@ export async function connect(provider) {
   return account;
 }
 
-export async function ensureChain(provider) {
-  const want = numberToHex(chain.id);
+// Makes sure the wallet is on a network, asking it to switch (or to add the network) if not.
+// The network defaults to the one this site was built for. The owner page passes another one
+// when it creates the machine on a network of the owner's choosing.
+export async function ensureChain(provider, info = chainInfo) {
+  const want = numberToHex(info.id);
   const current = async () => Number(await provider.request({ method: 'eth_chainId' }));
-  if ((await current()) === chain.id) return;
+  if ((await current()) === info.id) return;
   try {
     await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: want }] });
   } catch (err) {
@@ -44,14 +47,14 @@ export async function ensureChain(provider) {
       method: 'wallet_addEthereumChain',
       params: [{
         chainId: want,
-        chainName: chainInfo.label,
+        chainName: info.label,
         nativeCurrency: chain.nativeCurrency,
-        rpcUrls: [chainInfo.rpc],
-        blockExplorerUrls: chainInfo.explorer ? [chainInfo.explorer] : undefined,
+        rpcUrls: [info.rpc],
+        blockExplorerUrls: info.explorer ? [info.explorer] : undefined,
       }],
     });
   }
-  if ((await current()) !== chain.id) {
+  if ((await current()) !== info.id) {
     throw Object.assign(new Error('wrong network'), { kind: 'network' });
   }
 }
