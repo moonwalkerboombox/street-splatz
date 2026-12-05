@@ -11,15 +11,9 @@ This is the launch order, written for the owner. Do the steps in order. The laun
 7. Do one real pull.
 8. Withdraw.
 
-## Before you start: one decision
+## The price
 
-The price is 0.0003 ETH a pull. Today (5 December 2026) ETH is about $1,325, so 0.0003 ETH is **about $0.40**, not 50 cents. The site says "about 50 cents" next to the price. Tell the assistant which you want:
-
-- keep 0.0003 ETH and drop the "about 50 cents" note, or
-- keep 0.0003 ETH and keep the note as it is, or
-- change the price (0.00038 ETH is about 50 cents today).
-
-The assistant updates the site before step 3.
+The price is 0.0004 ETH a pull. Today (5 December 2026) ETH is about $1,323, so 0.0004 ETH is about 53 cents, and the site says "about 50 cents" next to it. Nothing needs to be set in Cloudflare for that note: 0.0004 ETH is the site's default. If the owner later changes the price, the note goes away by itself (see contracts/DEPLOY-ADVANCED.md to bring it back).
 
 ## What you need
 
@@ -66,7 +60,7 @@ The assistant:
 1. Uploads the 100 card pictures to Pinata as one folder.
 2. Points each card's info file at its picture on IPFS. Nothing else in the files changes.
 3. Uploads the 100 card info files and the collection file as a second folder.
-4. Checks every one of the 201 files through two public IPFS gateways.
+4. Checks every one of the 201 files through the public IPFS gateways: each must come through at least one gateway with exactly the uploaded bytes, and no gateway may give different bytes.
 5. Runs the rehearsal again on a private copy of Base with the real files.
 6. Pushes the result to the production branch, which rebuilds the site.
 
@@ -87,15 +81,15 @@ The site build checks that the fingerprint matches the uploaded files. If it doe
 |---|---|
 | Owner wallet | `0x068DD4e44b30A123104bc80402011c655c90B96d` |
 | Card files address | The `ipfs://bafy.../` address from step 2, with the slash at the end |
-| Price per pull in ETH | 0.0003 (or the price you chose above) |
+| Price per pull in ETH | 0.0004 (already filled in) |
 | Card fingerprint | The fingerprint from step 2 |
 
-6. Select **CHECK DETAILS**. The page opens the card files through three public IPFS gateways and compares them with the uploaded files before anything is sent. This can take up to a minute. The form (step 3 on the page) is then replaced by **4. Check what will be sent**, so the page's numbers go 1, 2, 4, 5. That is normal.
+6. Select **CHECK DETAILS**. The page opens the card files and card 1's picture through several public IPFS gateways and compares them with the uploaded files (by sha256) before anything is sent. One gateway with exactly the uploaded bytes is enough; the review shows how many matched under **IPFS check**. A busy gateway does not stop you. This can take up to a minute. The form (step 3 on the page) is then replaced by **4. Check what will be sent**, so the page's numbers go 1, 2, 4, 5. That is normal.
 7. Read **4. Check what will be sent**. Boxes that may appear:
    - **This is real money and cannot be undone.** Always there on Base. That is normal.
-   - **This machine cannot be created from this page yet.** (red) Nothing can be sent. Send its text to the assistant.
+   - **This machine cannot be created from this page yet.** (red) Nothing can be sent. Send its text to the assistant. On Base this appears when a gateway gave different bytes than the uploaded files, or when no gateway at all gave the uploaded bytes (then wait a few minutes and check again).
    - **Check the owner wallet.** The connected wallet or the owner is not the expected one, or they differ. Stop and send its text to the assistant. With the owner wallet connected and the owner field unchanged, this box does not appear.
-   - **Please read before you go on.** with the tick box **I read these warnings and the details are right.** Usually it says a public gateway was busy. Send its text to the assistant, and tick only if the assistant says so. Waiting a few minutes, then **Change details** and **CHECK DETAILS** again, often clears it.
+   - **Please read before you go on.** with the tick box **I read these warnings and the details are right.** Send its text to the assistant, and tick only if the assistant says so. Waiting a few minutes, then **Change details** and **CHECK DETAILS** again, often clears it.
 8. Tick **I understand. Create it on Base.** Select **CREATE THE MACHINE**. The page may ask Coinbase Wallet to switch to Base: accept. Then the wallet shows the request with a network fee and no other payment: select **Confirm**.
 9. Wait a few seconds. Every line must say **Matches**, including **Contract code**.
 10. **Keep this tab open until step 4 is finished.** Copy the machine address and the **Constructor arguments** (the **Copy** button next to them) into a note. If the tab is reloaded, select the network Base and **Show the done screen again**. After step 5 this panel is gone for good.
@@ -141,7 +135,7 @@ Open https://street-splatz.pages.dev/admin with the owner wallet. Select **CONNE
 
 Before telling anyone, pull one card yourself with real money. A phone wallet app or the Chrome wallet both work.
 
-1. Drop a coin and approve. It costs 0.0003 ETH plus a network fee of well under a cent.
+1. Drop a coin and approve. It costs 0.0004 ETH (about 50 cents) plus a network fee of well under a cent.
 2. Check The Peel shows your card and the counter says 1/100.
 3. Select **View on OpenSea** and check the card art and traits show. OpenSea can take a few minutes the first time.
 
@@ -153,7 +147,7 @@ If steps 6 to 8 work, The Machine is live.
 
 ## Things to know
 
-- The price is 0.0003 ETH a pull unless you chose otherwise above. The owner page can change it later.
+- The price is 0.0004 ETH a pull. The owner page can change it later.
 - Royalty is 7 percent, paid to the current owner.
 - Ownership can move to another wallet but can never be given up. It is a two-step change that the assistant can walk you through. The owner page does not do it.
 - The pick uses public block data. It is not verifiable randomness, and the site says so.

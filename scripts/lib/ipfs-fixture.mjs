@@ -47,6 +47,22 @@ export async function writeIpfsFixture({ sourceAssets, dir, imagesCid, metadataC
   return { assetsDir: dir, ipfsFile: join(dir, 'ipfs.json'), record, provenance, imagesCid: imagesCidValue, metadataCid: metadataCidValue, byCid };
 }
 
+// The card set as it was before any upload, in assetsDir (which must already hold png/): the real pictures and card files with every image line
+// back at ipfs://REPLACE_CID/NNN.png (the placeholder the card set is built with), and the fingerprint of exactly
+// those files. Only the image line changes (retarget checks that line by line), so it gives the same "before" state
+// whether sourceAssets still says REPLACE_CID or already points at a real upload. Never touches sourceAssets.
+export const PLACEHOLDER_CID = 'REPLACE_CID';
+export function writePreUploadCards({ sourceAssets, assetsDir }) {
+  mkdirSync(join(assetsDir, 'metadata'), { recursive: true });
+  for (let n = 1; n <= TOTAL; n++) {
+    const { text } = retarget(readFileSync(join(sourceAssets, 'metadata', `${pad(n)}.json`), 'utf8'), n, PLACEHOLDER_CID);
+    writeFileSync(join(assetsDir, 'metadata', `${pad(n)}.json`), text);
+  }
+  const provenance = provenanceOf(assetsDir);
+  writeFileSync(join(assetsDir, 'provenance.json'), `${JSON.stringify({ provenance, method: PROVENANCE_METHOD }, null, 2)}\n`);
+  return { provenance };
+}
+
 // The bytes a gateway path /ipfs/<cid>/<name> would give for a fixture, or null.
 export function fixtureFile(fixture, cid, name) {
   const path = fixture.byCid.get(cid)?.get(name);

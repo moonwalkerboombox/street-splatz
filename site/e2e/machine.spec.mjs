@@ -8,7 +8,7 @@ import {
 import { LIVE_URL, PREVIEW_URL, RPC_URL } from './ports.mjs';
 
 const TOTAL = cardsJson.cards.length;
-const PRICE = parseEther('0.0003');
+const PRICE = parseEther('0.0004');
 
 // Everything the page must show after one card has been pulled by this wallet.
 async function expectCardEverywhere(page, peel, buyer, pulledSoFar) {
@@ -47,9 +47,9 @@ test('a. loads with 0 of 100 pulled, 100 locked gumballs and the full odds table
     ['Fresh Drop', '55 of 55', '55.0%'],
     ['Pavement Card', '18 of 18', '18.0%'],
   ]);
-  await expect(page.locator('#navPrice')).toHaveText('0.0003 ETH');
+  await expect(page.locator('#navPrice')).toHaveText('0.0004 ETH');
   await expect(page.locator('#ctaSub')).toContainText('0 of 100 pulled.');
-  await expect(page.locator('#ctaSub')).toContainText('0.0003 ETH a pull, about 50 cents.');
+  await expect(page.locator('#ctaSub')).toContainText('0.0004 ETH a pull, about 50 cents.');
   await expect(page.locator('#fineContract')).toHaveText(chain.address);
   await expect(page.locator('#fineProv')).toHaveText(await read('PROVENANCE'));
   // The page says how the pick works, honestly, in one short line.
@@ -157,7 +157,7 @@ test('e. price changed after the page loaded: the page shows the new price befor
   await addWallet(page, who.buyer);
   await openMachine(page);
   await toApprove(page);
-  await expect(modal(page)).toContainText('0.0003 ETH');
+  await expect(modal(page)).toContainText('0.0004 ETH');
   await send(who.owner, 'setPrice', [newPrice]);
 
   await button(page, 'DROP THE COIN').click();
@@ -175,7 +175,7 @@ test('e. price changed after the page loaded: the page shows the new price befor
 });
 
 test('e. price changed while the wallet request was open: the page says why it failed, then a retry works', async ({ page, who }) => {
-  const newPrice = parseEther('0.0004');
+  const newPrice = parseEther('0.0006');
   await addWallet(page, who.buyer, { holdTx: true });
   await openMachine(page);
   await toApprove(page);
@@ -194,7 +194,7 @@ test('e. price changed while the wallet request was open: the page says why it f
 
   await button(page, 'TRY AGAIN').click();
   await expect(title(page)).toHaveText('APPROVE IN WALLET');
-  await expect(modal(page)).toContainText('0.0004 ETH');
+  await expect(modal(page)).toContainText('0.0006 ETH');
   await button(page, 'DROP THE COIN').click();
   const peel = await readPeel(page);
   await expectCardEverywhere(page, peel, who.buyer, 1);

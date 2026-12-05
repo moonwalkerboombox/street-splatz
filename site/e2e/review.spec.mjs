@@ -9,7 +9,7 @@ import {
 import { RPC_URL } from './ports.mjs';
 
 const TOTAL = cardsJson.cards.length;
-const PRICE = parseEther('0.0003');
+const PRICE = parseEther('0.0004');
 // All lower case on purpose. A mixed case address must carry a valid checksum or viem refuses it outright.
 const EMPTY_WALLET = '0x00000000000000000000000000000000000000aa';
 
@@ -252,7 +252,7 @@ test.describe('the dollar note follows the price', () => {
     await addWallet(page, who.buyer);
     await openMachine(page);
     await expectPulled(page, 0);
-    await expect(page.locator('#ctaSub')).toContainText('0.0003 ETH a pull, about 50 cents.');
+    await expect(page.locator('#ctaSub')).toContainText('0.0004 ETH a pull, about 50 cents.');
     await expect(page.locator('#ex1')).toContainText('about 50 cents worth of ETH on Anvil.');
     await expect(page.locator('#ex3')).toContainText('yours on Anvil.');
     await expect(page.locator('.ex-sect')).not.toContainText('on Base');
@@ -333,7 +333,7 @@ test.describe('an open view after the 30 second refresh', () => {
     await expect(page.locator('#navPrice')).toHaveText('0.0009 ETH');
     await expect(title(page)).toHaveText('PULL A SPLATZ');
     await expect(modal(page)).toContainText('0.0009 ETH');
-    await expect(modal(page)).not.toContainText('0.0003 ETH');
+    await expect(modal(page)).not.toContainText('0.0004 ETH');
     await expect(modal(page)).not.toContainText(/cents/i);
     await expect(modal(page)).toContainText(`${TOTAL - 3} of ${TOTAL}`);
   });
@@ -343,7 +343,7 @@ test.describe('an open view after the 30 second refresh', () => {
     await addWallet(page, who.buyer);
     await openMachine(page);
     await toApprove(page);
-    await expect(modal(page)).toContainText('0.0003 ETH');
+    await expect(modal(page)).toContainText('0.0004 ETH');
 
     await send(who.owner, 'setPrice', [newPrice]);
     await page.clock.fastForward(31_000);

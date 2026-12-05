@@ -46,11 +46,11 @@ export PROVENANCE=$(node -p "require('../assets/provenance.json').provenance")
 | `OWNER_ADDRESS` | Public address of the owner wallet. |
 | `BASE_URI` | `ipfs://<metadata folder CID>/` from `assets/ipfs.json` (see IPFS below), or a site address plus `/meta/`. It must start with `https://` or `ipfs://`, end with a slash and have no spaces. The owner page accepts both. |
 | `PROVENANCE` | The fingerprint of all card files, from `assets/provenance.json`. |
-| `PRICE_WEI` | Optional. A whole number of wei, not ETH. The default is `300000000000000`, which is 0.0003 ETH. |
+| `PRICE_WEI` | Optional. A whole number of wei, not ETH. The default is `400000000000000`, which is 0.0004 ETH (about 50 cents in December 2026). |
 
 The script stops if the owner is the zero address, the base URI is not a web address that ends with a slash, or the provenance is empty.
 
-It also stops if `PRICE_WEI` is set to anything other than a whole number of wei between 0.000001 ETH and 0.1 ETH. Typing `0.0003` stops the script. It does not fall back to the default. To leave the price at the default, do not set `PRICE_WEI` at all (`unset PRICE_WEI`). Check the `price (wei)` line the script prints.
+It also stops if `PRICE_WEI` is set to anything other than a whole number of wei between 0.000001 ETH and 0.1 ETH. Typing `0.0004` stops the script. It does not fall back to the default. To leave the price at the default, do not set `PRICE_WEI` at all (`unset PRICE_WEI`). Check the `price (wei)` line the script prints.
 
 Optional test on Base Sepolia, a free test network. The launch does not need it. Dry run first, nothing is sent, then deploy:
 
@@ -107,7 +107,7 @@ forge verify-contract $MACHINE src/SplatzMachine.sol:SplatzMachine \
   --chain base --verifier blockscout \
   --verifier-url https://base.blockscout.com/api/ \
   --constructor-args $(cast abi-encode "constructor(address,string,uint256,bytes32)" \
-      0xOwnerAddress "ipfs://<metadata folder CID>/" 300000000000000 \
+      0xOwnerAddress "ipfs://<metadata folder CID>/" 400000000000000 \
       $(node -p "require('../assets/provenance.json').provenance"))
 ```
 
@@ -162,7 +162,7 @@ The contract's base URI is `ipfs://<metadata folder CID>/`. `tokenURI(n)` is the
 | `npm run ipfs:upload -- --dry-run` | No network. Checks `assets/png` holds exactly `001.png` to `100.png` and prints the CID the images folder will get. |
 | `npm run ipfs:upload` | Uploads `assets/png` as one folder, runs `ipfs:prepare` with its CID, then uploads `assets/ipfs-metadata` (`1.json` to `100.json` and `collection.json`). Records both CIDs, sizes and file lists in `assets/ipfs.json`. |
 | `npm run ipfs:prepare -- <images CID>` | No network. Changes only the `image` line of each `assets/metadata/NNN.json` (checked line by line), writes `assets/ipfs-metadata`, recomputes `assets/provenance.json` and runs `build-assets`. The upload runs it for you. |
-| `npm run ipfs:verify` | Fetches all 201 files from two public gateways each and compares sha256 with the files here. Prints PASS or FAIL. |
+| `npm run ipfs:verify` | Fetches all 201 files from the public gateways in order (gateway.pinata.cloud, ipfs.filebase.io, ipfs.io, dweb.link, w3s.link, 4everland.io, nftstorage.link) and compares sha256 with the files here. A file passes when at least one gateway gives exactly its bytes; it asks on until two match and reports how many did. Any gateway with different bytes is a FAIL. Two files at a time, 429 and 5xx retried with a growing pause. Prints PASS or FAIL. |
 | `npm run test:ipfs` | Tests the three scripts against a fake Pinata and fake gateways on this computer. |
 
 The upload uses Pinata's folder endpoint, `POST https://api.pinata.cloud/pinning/pinFileToIPFS`, with one `file` field per file named `<folder>/<file>` and `pinataOptions` `{"cidVersion":1}`. It sends no `Authorization` header: in the assistant's environment the network proxy adds the Pinata key for `api.pinata.cloud`. Anywhere else, the script would need a key added.
@@ -173,7 +173,7 @@ It is safe to run again. A folder recorded as uploaded in `assets/ipfs.json` is 
 
 `npm run ipfs:prepare` checks all 100 card files (and that `assets/metadata` holds nothing else) before it writes any of them, so a refusal leaves the repo as it was.
 
-**The build ties the fingerprint to the upload.** Whenever `assets/ipfs.json` exists, `npm run build` (the Cloudflare build) stops unless both folders are `uploaded`, every picture and card file here has the sha256 recorded at upload, every card points at `ipfs://<images CID>/NNN.png`, `assets/ipfs-metadata/collection.json` is the uploaded one, and `assets/ipfs.json`, `assets/provenance.json` and a fresh computation give one fingerprint. The owner page gets the folder CIDs, that fingerprint and the sha256 of `1.json`, `collection.json` and `001.png`. On Base it will not create a machine unless the build has that record, the fingerprint it sends is the recorded one and the card files address is exactly `ipfs://<metadata CID>/`; and on any network a gateway that serves other bytes than the uploaded ones stops it. Fewer than two gateways answering is a warning to tick; none answering for `1.json` or `collection.json` stops it on Base.
+**The build ties the fingerprint to the upload.** Whenever `assets/ipfs.json` exists, `npm run build` (the Cloudflare build) stops unless both folders are `uploaded`, every picture and card file here has the sha256 recorded at upload, every card points at `ipfs://<images CID>/NNN.png`, `assets/ipfs-metadata/collection.json` is the uploaded one, and `assets/ipfs.json`, `assets/provenance.json` and a fresh computation give one fingerprint. The owner page gets the folder CIDs, that fingerprint and the sha256 of `1.json`, `collection.json` and `001.png`. On Base it will not create a machine unless the build has that record, the fingerprint it sends is the recorded one and the card files address is exactly `ipfs://<metadata CID>/`; and on any network a gateway that serves other bytes than the uploaded ones stops it. The page asks every gateway in `site/src/ipfs-gateways.js` for `collection.json`, `1.json` and card 1's `001.png`. One gateway giving exactly the recorded sha256 proves the file is published and right, so that is enough: the review lists how many matched under **IPFS check**, and a single match is a note with nothing to tick (a second is nice to have; public gateways often answer 429). On Base, no gateway with the recorded bytes for any of the three files stops it (a warning on the test networks). Without the IPFS record (test networks only) the bytes cannot be checked, so fewer than two answers is a warning to tick.
 
 After the upload, commit `assets/metadata`, `assets/ipfs-metadata`, `assets/ipfs.json` and `assets/provenance.json` and push to the production branch. The owner page then fills the card files address with the IPFS folder.
 
@@ -183,7 +183,7 @@ After the upload, commit `assets/metadata`, `assets/ipfs-metadata`, `assets/ipfs
 npm run rehearse
 ```
 
-This starts anvil forking Base mainnet (chain ID 8453), builds the site as the launch build would be (`VITE_CHAIN=base`, `SITE_URL=https://street-splatz.pages.dev`) but pointed at the fork with `VITE_REHEARSAL_RPC_URL`, a setting the real build refuses. It lets the fork act as the owner wallet, then drives the real pages in Chromium with the test wallet: creates the machine on the owner page and requires a review with nothing to tick, checks the done screen (Publish first, the compiler string, the constructor arguments against the creation transaction, the source file, and Show the done screen again after a reload), opens the sale, pulls three cards as a buyer, checks the counter, The Peel, `tokenURI` and `contractURI`, fetches those files and the pictures through two gateways and compares sha256, withdraws, checks the owner got exactly 3 x 0.0003 ETH, closes the sale and checks a pull is refused. It prints PASS or FAIL. No real money moves.
+This starts anvil forking Base mainnet (chain ID 8453), builds the site as the launch build would be (`VITE_CHAIN=base`, `SITE_URL=https://street-splatz.pages.dev`) but pointed at the fork with `VITE_REHEARSAL_RPC_URL`, a setting the real build refuses. It lets the fork act as the owner wallet, then drives the real pages in Chromium with the test wallet: creates the machine on the owner page and requires a review with nothing to tick, checks the done screen (Publish first, the compiler string, the constructor arguments against the creation transaction, the source file, and Show the done screen again after a reload), opens the sale, pulls three cards as a buyer, checks the counter, The Peel, `tokenURI` and `contractURI`, fetches those files and the pictures through the gateways in order and compares sha256 (at least one gateway with the exact bytes, none with other bytes), withdraws, checks the owner got exactly 3 x 0.0004 = 0.0012 ETH, closes the sale and checks a pull is refused. It prints PASS or FAIL. No real money moves.
 
 The card files come two ways. Before `assets/ipfs.json` exists it is a **simulated** upload: the real CIDs are worked out locally, the card files are pointed at the pictures folder and the new fingerprint is computed in `site/.rehearsal/ipfs-assets`, and local gateways serve those exact files. Nothing in `assets/` changes. Once `assets/ipfs.json` exists it uses the **real** upload and the real public gateways (fetched by Node through the proxy and handed to the page with the gateways' own CORS headers).
 

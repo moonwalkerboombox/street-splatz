@@ -58,7 +58,7 @@ for (const p of ipfsRecord.problems) problems.push(p);
 
 const fiftyCents = get('VITE_FIFTY_CENT_PRICE_ETH');
 if (fiftyCents && !(/^\d*\.?\d+$/.test(fiftyCents) && Number(fiftyCents) > 0)) {
-  problems.push(`VITE_FIFTY_CENT_PRICE_ETH is "${fiftyCents}". It must be an amount in ETH, such as 0.0003.`);
+  problems.push(`VITE_FIFTY_CENT_PRICE_ETH is "${fiftyCents}". It must be an amount in ETH, such as 0.0004.`);
 }
 
 if (problems.length) {

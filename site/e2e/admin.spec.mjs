@@ -22,7 +22,7 @@ test('j. the owner can close and open the sale, set the price and withdraw', asy
   await expect(page.locator('#adAccount')).toContainText('is the owner.');
   await expect(page.locator('#adOwner')).toHaveText(who.owner, { ignoreCase: true });
   await expect(page.locator('#adContract')).toHaveText(chain.address);
-  await expect(page.locator('#adBalance')).toHaveText('0.0006 ETH');
+  await expect(page.locator('#adBalance')).toHaveText('0.0008 ETH');
   await expect(page.locator('#adLeft')).toHaveText('98');
 
   await page.locator('#adClose').click();
@@ -44,8 +44,8 @@ test('j. the owner can close and open the sale, set the price and withdraw', asy
   await expect(page.locator('#adBalance')).toHaveText('0 ETH');
   expect(await client.getBalance({ address: machineAddress() })).toBe(0n);
   const gained = await client.getBalance({ address: who.owner }) - before;
-  expect(gained).toBeGreaterThan(parseEther('0.0005'));
-  expect(gained).toBeLessThanOrEqual(parseEther('0.0006'));
+  expect(gained).toBeGreaterThan(parseEther('0.0007'));
+  expect(gained).toBeLessThanOrEqual(parseEther('0.0008'));
   await expect(page.locator('#adWithdraw')).toBeDisabled();
 
   await expect(page.locator('#adLog')).toContainText('Withdrawn to the owner wallet.');
@@ -64,7 +64,7 @@ test('j. a wallet that is not the owner sees locked controls', async ({ page, wh
   await page.waitForTimeout(500);
   expect((await wallet(page)).sent).toHaveLength(0);
   expect(await read('saleOpen')).toBe(true);
-  expect(await client.getBalance({ address: machineAddress() })).toBe(parseEther('0.0003'));
+  expect(await client.getBalance({ address: machineAddress() })).toBe(parseEther('0.0004'));
 });
 
 test('j. with no wallet connected every control is locked', async ({ page }) => {

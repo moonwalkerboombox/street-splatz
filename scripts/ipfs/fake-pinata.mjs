@@ -16,6 +16,7 @@ export async function startFakePinata(opts = {}) {
     corrupt: null, // { cid, name }: serve other bytes for this file
     down: false, // every gateway request fails with 504
     busyFirst: 0, // the first N gateway requests get 429
+    busyAlways: false, // every gateway request gets 429 (a rate limited public gateway)
     pinListStatus: 200, // answer pinList with this status (403: a key without the Data permission)
     pins: new Map(), // shared between servers to act as several gateways onto one network
     ...opts,
@@ -66,6 +67,7 @@ export async function startFakePinata(opts = {}) {
       if (req.method === 'GET' && url.pathname.startsWith('/ipfs/')) {
         log.gets.push(url.pathname);
         if (o.down) return send(504, 'gateway timeout', 'text/plain');
+        if (o.busyAlways) return send(429, 'too many requests', 'text/plain');
         if (busyLeft > 0) { busyLeft--; return send(429, 'too many requests', 'text/plain'); }
         const [, , cid, name] = url.pathname.split('/');
         const file = o.pins.get(cid)?.files.get(name);

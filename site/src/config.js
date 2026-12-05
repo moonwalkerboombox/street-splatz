@@ -38,7 +38,7 @@ export const rpcOverride = (env.VITE_RPC_URL || '').trim() || null;
 // The page says "about 50 cents" next to the price only while the price on chain equals this amount.
 // At any other price the dollar note is left out, so the page never states a dollar figure that is wrong.
 let fiftyCents = null;
-try { fiftyCents = parseEther((env.VITE_FIFTY_CENT_PRICE_ETH || '0.0003').trim()); } catch {
+try { fiftyCents = parseEther((env.VITE_FIFTY_CENT_PRICE_ETH || '0.0004').trim()); } catch {
   console.warn('VITE_FIFTY_CENT_PRICE_ETH is not an ETH amount. The dollar note is switched off.');
 }
 export const fiftyCentPriceWei = fiftyCents && fiftyCents > 0n ? fiftyCents : null;

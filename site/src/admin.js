@@ -119,7 +119,7 @@ $('adPriceForm').addEventListener('submit', (e) => {
   const text = $('adPriceInput').value.trim();
   let wei;
   try { wei = parseEther(text); } catch { wei = 0n; }
-  if (!/^\d*\.?\d+$/.test(text) || wei <= 0n) return log('Enter a price in ETH, such as 0.0003.');
+  if (!/^\d*\.?\d+$/.test(text) || wei <= 0n) return log('Enter a price in ETH, such as 0.0004.');
   act(`Set the price to ${formatEther(wei)} ETH a pull?`, `The price is now ${formatEther(wei)} ETH.`, 'setPrice', [wei]);
 });
 

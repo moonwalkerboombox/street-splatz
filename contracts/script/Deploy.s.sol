@@ -9,7 +9,7 @@ import {SplatzMachine} from "../src/SplatzMachine.sol";
 ///      PRICE_WEI must be a whole number of wei. Anything else stops the script, it never falls back to the default.
 ///      The signing key comes from the command line (--private-key or --account), never a file.
 contract Deploy is Script {
-    uint256 internal constant DEFAULT_PRICE_WEI = 300_000_000_000_000; // 0.0003 ETH
+    uint256 internal constant DEFAULT_PRICE_WEI = 400_000_000_000_000; // 0.0004 ETH
     // A price outside this range is almost certainly a typing mistake. The owner can still set any price later.
     uint256 internal constant MIN_PRICE_WEI = 1_000_000_000_000; // 0.000001 ETH
     uint256 internal constant MAX_PRICE_WEI = 100_000_000_000_000_000; // 0.1 ETH
@@ -17,7 +17,7 @@ contract Deploy is Script {
     function run() external returns (SplatzMachine machine) {
         address owner = vm.envAddress("OWNER_ADDRESS");
         string memory baseURI = vm.envString("BASE_URI");
-        // envUint stops the script when the value is not a whole number, such as 0.0003, abc or empty.
+        // envUint stops the script when the value is not a whole number, such as 0.0004, abc or empty.
         uint256 priceWei = vm.envExists("PRICE_WEI") ? vm.envUint("PRICE_WEI") : DEFAULT_PRICE_WEI;
         bytes32 provenance = vm.envBytes32("PROVENANCE");
 
@@ -31,7 +31,7 @@ contract Deploy is Script {
         require(priceWei > 0, "PRICE_WEI is zero");
         require(
             priceWei >= MIN_PRICE_WEI && priceWei <= MAX_PRICE_WEI,
-            "PRICE_WEI is outside 0.000001 to 0.1 ETH. It is counted in wei: 0.0003 ETH is 300000000000000"
+            "PRICE_WEI is outside 0.000001 to 0.1 ETH. It is counted in wei: 0.0004 ETH is 400000000000000"
         );
         require(provenance != bytes32(0), "PROVENANCE is zero");
 

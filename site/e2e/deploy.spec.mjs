@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodeFunctionData, getAddress, numberToHex, parseEther, zeroAddress } from 'viem';
 import { abi } from '../src/abi.js';
+import { IPFS_GATEWAYS, IPFS_GATEWAY_ROUTE } from '../src/ipfs-gateways.js';
 import { client, rpc } from './chain.mjs';
 import { addWallet, expect, setWallet, test, wallet } from './fixtures.mjs';
 import {
@@ -37,7 +38,8 @@ async function offline(page) {
   // The public IPFS gateways too. A test that needs them serves the files itself (ipfsGateways below).
   await page.route(GATEWAY_ROUTE, (route) => route.abort());
 }
-const GATEWAY_ROUTE = /^https:\/\/(ipfs\.io|dweb\.link|gateway\.pinata\.cloud)\/ipfs\//;
+// Every public gateway the page tries (the panel asks each one for each file).
+const GATEWAY_ROUTE = IPFS_GATEWAY_ROUTE;
 const EXPECTED_DEFAULT = '0x068DD4e44b30A123104bc80402011c655c90B96d';
 const NOT_EXPECTED = 'is not the owner wallet this site expects';
 // Two real IPFS folder CIDs (dag-pb, sha2-256), one for the card files and one for the pictures.
@@ -46,18 +48,22 @@ const IMG_CID = FIXTURE_IMG_CID;
 // The IPFS record the deploy-ipfs build was made with (global-setup.mjs), and its files.
 const FIXTURE = join(here, '..', FIXTURE_DIR);
 const fixtureRecord = () => JSON.parse(readFileSync(join(FIXTURE, 'ipfs.json'), 'utf8'));
-const GATEWAYS = ['ipfs.io', 'dweb.link', 'gateway.pinata.cloud'];
+const GATEWAYS = IPFS_GATEWAYS.map((g) => new URL(g).host);
+const N = GATEWAYS.length;
 const BLOCKED = 'This machine cannot be created from this page yet.';
 
 // Serves the stand-in IPFS folders of the deploy-ipfs build byte for byte, like real gateways would.
-// up: which gateways answer. corrupt: [host, name] pairs that serve other bytes for that file.
-async function fixtureGateways(page, { up = GATEWAYS, corrupt = [] } = {}) {
+// up: which gateways answer; the others answer downStatus (504, or 429 like a rate limited public gateway).
+// corrupt: [host, name] pairs that serve other bytes for that file. missing: names no gateway can find.
+async function fixtureGateways(page, { up = GATEWAYS, corrupt = [], downStatus = 504, missing = [] } = {}) {
   const seen = [];
   await page.route(GATEWAY_ROUTE, (route) => {
     const url = new URL(route.request().url());
     seen.push(`${url.host}${url.pathname}`);
-    if (!up.includes(url.host)) return route.fulfill({ status: 504, body: 'gateway timeout' });
+    const headers429 = downStatus === 429 ? { 'access-control-allow-origin': '*', 'retry-after': '900' } : {};
+    if (!up.includes(url.host)) return route.fulfill({ status: downStatus, headers: headers429, body: downStatus === 429 ? 'too many requests' : 'gateway timeout' });
     const [, , cid, name] = url.pathname.split('/');
+    if (missing.includes(name)) return route.fulfill({ status: 504, body: 'gateway timeout' });
     const headers = { 'access-control-allow-origin': '*' };
     const folder = cid === META_CID ? 'ipfs-metadata' : cid === IMG_CID ? 'png' : null;
     let body;
@@ -71,7 +77,7 @@ async function fixtureGateways(page, { up = GATEWAYS, corrupt = [] } = {}) {
 
 // Serves the card files from this repo as if they were on IPFS. up: which gateways answer.
 // image: what card 1's image line says. Every request is counted per gateway.
-async function ipfsGateways(page, { up = ['ipfs.io', 'dweb.link', 'gateway.pinata.cloud'], image = `ipfs://${IMG_CID}/001.png` } = {}) {
+async function ipfsGateways(page, { up = GATEWAYS, image = `ipfs://${IMG_CID}/001.png` } = {}) {
   const seen = [];
   await page.route(GATEWAY_ROUTE, (route) => {
     const url = new URL(route.request().url());
@@ -118,7 +124,7 @@ test('k. the panel creates a machine on anvil that matches what it showed', asyn
   await openPanel(page, who.deployer);
   // Filled in from the build: the site address plus /meta/, the default price and the fingerprint.
   await expect($(page, 'cwBase')).toHaveValue(BASE_URI);
-  await expect($(page, 'cwPrice')).toHaveValue('0.0003');
+  await expect($(page, 'cwPrice')).toHaveValue('0.0004');
   await expect($(page, 'cwProv')).toHaveText(PROVENANCE);
   await expect(page.locator('#cwNets input')).toHaveCount(3);
   // The owner starts as the wallet this build expects (anvil's owner account here).
@@ -189,7 +195,7 @@ test('k. the panel creates a machine on anvil that matches what it showed', asyn
   await expect($(page, 'cwChecks')).not.toContainText('Does not match');
   await expect(page.locator('[data-var="VITE_CHAIN"]')).toHaveText('anvil');
   await expect(page.locator('[data-var="VITE_CONTRACT_ADDRESS"]')).toHaveText(address);
-  // A price other than 0.0003 also gives the setting that keeps the "about 50 cents" note.
+  // A price other than 0.0004 also gives the setting that keeps the "about 50 cents" note.
   await expect(page.locator('[data-var="VITE_FIFTY_CENT_PRICE_ETH"]')).toHaveText('0.00025');
   await expect($(page, 'cwPublish')).toHaveCount(0);
   await expect($(page, 'cwDone')).toContainText('Redeploy the site');
@@ -235,7 +241,7 @@ test('k. the panel creates a machine on anvil that matches what it showed', asyn
 
 test('k. every check refuses bad input before the wallet is asked anything', async ({ page, who }) => {
   await openPanel(page, who.owner);
-  const good = { owner: getAddress(who.owner), baseUri: BASE_URI, price: '0.0003' };
+  const good = { owner: getAddress(who.owner), baseUri: BASE_URI, price: '0.0004' };
   const checksummed = getAddress(who.owner);
   // Flip the case of one letter, which breaks the built in typo check.
   const at = [...checksummed].findIndex((c, i) => i > 1 && /[a-fA-F]/.test(c));
@@ -704,10 +710,14 @@ test('k. an ipfs card files address is checked through the gateways, and the mac
   await $(page, 'cwCheck').click();
   await expect($(page, 'cwReview')).toBeVisible();
   await expect(summary(page, 'Card files address')).toContainText(`${base}1.json`);
-  // Everything loads through all three gateways as the uploaded bytes and card 1's picture is on IPFS: no warnings.
+  // Everything loads through every gateway as the uploaded bytes and card 1's picture is on IPFS: no warnings.
   await expect($(page, 'cwWarnBox')).toBeHidden();
   await expect($(page, 'cwBlockBox')).toBeHidden();
-  for (const host of ['ipfs.io', 'dweb.link', 'gateway.pinata.cloud']) {
+  await expect($(page, 'cwIpfsNotes')).toContainText(`${base}collection.json: the uploaded bytes (sha256 checked) through ${N} of ${N} public IPFS gateways`);
+  await expect($(page, 'cwIpfsNotes')).toContainText(`${base}1.json: the uploaded bytes (sha256 checked) through ${N} of ${N}`);
+  await expect($(page, 'cwIpfsNotes')).toContainText(`ipfs://${IMG_CID}/001.png: the uploaded bytes (sha256 checked) through ${N} of ${N}`);
+  await expect($(page, 'cwIpfsNotes')).not.toContainText('A second gateway is nice to have');
+  for (const host of GATEWAYS) {
     for (const path of [`${META_CID}/collection.json`, `${META_CID}/1.json`, `${IMG_CID}/001.png`]) expect(seen, `${host} ${path}`).toContain(`${host}/ipfs/${path}`);
   }
   await $(page, 'cwSend').click();
@@ -727,9 +737,11 @@ test('k. ipfs card files that open on one gateway only, or a picture that is not
   await connect(page, who.owner);
   await fill(page, { baseUri: `ipfs://${META_CID}/` });
   await $(page, 'cwCheck').click();
-  await expect($(page, 'cwWarnBox')).toContainText(`could open ipfs://${META_CID}/collection.json through 1 and ipfs://${META_CID}/1.json through 1 of 3 public IPFS gateways`);
+  // This build has no IPFS record, so an answer cannot be checked byte for byte: one gateway is not enough without a tick.
+  await expect($(page, 'cwWarnBox')).toContainText(`could open ipfs://${META_CID}/collection.json through 1 and ipfs://${META_CID}/1.json through 1 of ${N} public IPFS gateways`);
   await expect($(page, 'cwWarnBox')).toContainText("Card 1's picture");
-  await expect($(page, 'cwWarnBox')).toContainText('opened through 1 of 3');
+  await expect($(page, 'cwWarnBox')).toContainText(`opened through 1 of ${N}`);
+  await expect($(page, 'cwIpfsNotes')).toHaveCount(0);
   await expect($(page, 'cwSend')).toBeDisabled();
   await $(page, 'cwSend').dispatchEvent('click');
   await page.waitForTimeout(300);
@@ -772,7 +784,7 @@ test('k. an ipfs address on a build with no IPFS record is a warning on a test n
 
 test('k. a gateway serving other bytes than the uploaded files stops everything, on Base and on a test network', async ({ page, who }) => {
   await openPanel(page, who.owner, {}, DEPLOY_IPFS_URL);
-  // Two gateways serve the uploaded 1.json; one serves something else. Two good copies are not enough to go on.
+  // Every other gateway serves the uploaded 1.json; one serves something else. Good copies elsewhere do not excuse it.
   await fixtureGateways(page, { corrupt: [['dweb.link', '1.json']] });
   await connect(page, who.owner);
   await $(page, 'cwCheck').click();
@@ -794,29 +806,52 @@ test('k. a gateway serving other bytes than the uploaded files stops everything,
   expect(await prompts(page)).toEqual([]);
 });
 
-test('k. on Base, card files that open on no gateway stop it, and busy gateways only need a tick', async ({ page, who }) => {
-  test.setTimeout(60_000);
+test('k. on Base, card files that come through no gateway stop it, and one gateway with the uploaded bytes is enough', async ({ page, who }) => {
+  test.setTimeout(90_000);
   await openPanel(page, who.owner, {}, DEPLOY_IPFS_URL);
   await fixtureGateways(page, { up: [] });
   await connect(page, who.owner);
   await $(page, 'cwCheck').click();
-  await expect($(page, 'cwBlockBox')).toContainText(`could open ipfs://${META_CID}/collection.json through 0 and ipfs://${META_CID}/1.json through 0 of 3`);
+  await expect($(page, 'cwBlockBox')).toContainText(`could open ipfs://${META_CID}/collection.json through 0 and ipfs://${META_CID}/1.json through 0 of ${N}`);
+  await expect($(page, 'cwBlockBox')).toContainText('At least one gateway must give exactly the uploaded bytes');
   await expect($(page, 'cwBlockBox')).toContainText('wait a few minutes');
   await $(page, 'cwMainnetOk').check();
   await expect($(page, 'cwSend')).toBeDisabled();
 
-  // One gateway answers with the uploaded files: a warning to tick, not a block.
+  // Regression: every other gateway rate limits this browser (429) and only one serves the files. Those are
+  // exactly the uploaded bytes, so nothing is blocked and there is nothing to tick; the count is shown.
   await $(page, 'cwEdit').click();
   await page.unroute(GATEWAY_ROUTE);
-  await fixtureGateways(page, { up: ['gateway.pinata.cloud'] });
+  await fixtureGateways(page, { up: ['gateway.pinata.cloud'], downStatus: 429 });
   await $(page, 'cwCheck').click();
-  await expect($(page, 'cwWarnBox')).toContainText('through 1 and');
-  await expect($(page, 'cwWarnBox')).toContainText("Card 1's picture");
+  await expect($(page, 'cwReview')).toBeVisible();
+  await expect($(page, 'cwIpfsNotes')).toContainText(`ipfs://${META_CID}/1.json: the uploaded bytes (sha256 checked) through 1 of ${N} public IPFS gateways (gateway.pinata.cloud)`);
+  await expect($(page, 'cwIpfsNotes')).toContainText(`ipfs://${IMG_CID}/001.png: the uploaded bytes (sha256 checked) through 1 of ${N}`);
+  await expect($(page, 'cwIpfsNotes')).toContainText('A second gateway is nice to have, not needed.');
   await expect($(page, 'cwBlockBox')).toBeHidden();
+  await expect($(page, 'cwWarnBox')).toBeHidden();
+  await expect($(page, 'cwSend')).toBeDisabled();
+  await $(page, 'cwMainnetOk').check();
+  await expect($(page, 'cwSend')).toBeEnabled();
+
+  // Two gateways that are not first in the list: shown, and still nothing to tick.
+  await $(page, 'cwEdit').click();
+  await page.unroute(GATEWAY_ROUTE);
+  await fixtureGateways(page, { up: [GATEWAYS[3], GATEWAYS[5]] });
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwIpfsNotes')).toContainText(`through 2 of ${N} public IPFS gateways (${GATEWAYS[3]}, ${GATEWAYS[5]})`);
+  await expect($(page, 'cwIpfsNotes')).not.toContainText('A second gateway is nice to have');
+  await expect($(page, 'cwBlockBox')).toBeHidden();
+  await expect($(page, 'cwWarnBox')).toBeHidden();
+
+  // The card files come through, but card 1's picture through no gateway: that stops it on Base too.
+  await $(page, 'cwEdit').click();
+  await page.unroute(GATEWAY_ROUTE);
+  await fixtureGateways(page, { missing: ['001.png'] });
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwBlockBox')).toContainText(`Card 1's picture (ipfs://${IMG_CID}/001.png) came through none of the ${N} public IPFS gateways`);
   await $(page, 'cwMainnetOk').check();
   await expect($(page, 'cwSend')).toBeDisabled();
-  await $(page, 'cwWarnOk').check();
-  await expect($(page, 'cwSend')).toBeEnabled();
   expect(await prompts(page)).toEqual([]);
 });
 

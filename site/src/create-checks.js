@@ -4,7 +4,7 @@
 import { getAddress, isAddress, parseEther, zeroAddress } from 'viem';
 
 // Same numbers as Deploy.s.sol.
-export const DEFAULT_PRICE_ETH = '0.0003';
+export const DEFAULT_PRICE_ETH = '0.0004';
 export const MIN_PRICE_WEI = 1_000_000_000_000n; // 0.000001 ETH
 export const MAX_PRICE_WEI = 100_000_000_000_000_000n; // 0.1 ETH
 
@@ -205,8 +205,25 @@ export function ownerWarnings({ owner, account, expected }) {
   return warnings;
 }
 
-// Public gateways the page uses to check card files on IPFS before anything is sent.
-export const IPFS_GATEWAYS = ['https://ipfs.io/ipfs/', 'https://dweb.link/ipfs/', 'https://gateway.pinata.cloud/ipfs/'];
+// Public gateways the page uses to check card files on IPFS before anything is sent, in the order they are shown.
+export { IPFS_GATEWAYS, IPFS_GATEWAY_ROUTE, MIN_MATCHING_GATEWAYS, WANT_MATCHING_GATEWAYS } from './ipfs-gateways.js';
+
+// What one file's gateway counts (from countGateways) mean for the review: 'block' (nothing can be sent), 'warn'
+// (a tick), 'note' (shown, nothing to do) or 'ok'.
+// verified: the build knows the sha256 recorded at upload, so a match is exactly the uploaded bytes. Then one
+// matching gateway proves the file is published and right; none stops it on Base (a warning elsewhere), and a
+// second match is only nice to have, so one match is a note. Any gateway serving different bytes blocks, anywhere.
+// Not verified (no IPFS record in the build, test networks only): an answer only shows the file opens, so fewer
+// than two is a warning, and none at all stops it on Base.
+export function gatewayFinding(count, { verified, mainnet }) {
+  if (count.different) return 'block';
+  if (verified) {
+    if (count.match < 1) return mainnet ? 'block' : 'warn';
+    return count.match < 2 ? 'note' : 'ok';
+  }
+  if (count.match < 1 && mainnet) return 'block';
+  return count.match < 2 ? 'warn' : 'ok';
+}
 // The image line of an IPFS card file: ipfs://<folder CID>/001.png for card 1.
 export function cardImageCid(image, id) {
   const m = typeof image === 'string' && image.match(/^ipfs:\/\/([^/]+)\/(\d{3})\.png$/);
@@ -215,7 +232,7 @@ export function cardImageCid(image, id) {
 
 export function checkPrice(text) {
   const t = (text || '').trim();
-  const bad = { error: 'Enter the price in ETH, such as 0.0003.' };
+  const bad = { error: 'Enter the price in ETH, such as 0.0004.' };
   // Plain decimal only: no commas, signs, spaces or "e" notation, and no more than 18 decimal places.
   if (!/^(\d+(\.\d*)?|\.\d+)$/.test(t)) return bad;
   if ((t.split('.')[1] || '').length > 18) return { error: 'The price has too many decimal places. ETH has at most 18.' };

@@ -1,6 +1,6 @@
 # Street Splatz
 
-Street Splatz is a website that looks like an old school gumball machine. A visitor drops a coin, pays 0.0003 ETH (about 40 cents in December 2026; see the price decision in contracts/DEPLOY.md) on Base in one transaction and gets one random NFT card from a fixed set of 100. There is no server: the site is static files on Cloudflare Pages (https://street-splatz.pages.dev), the card files are on IPFS, and one small contract on Base does the rest.
+Street Splatz is a website that looks like an old school gumball machine. A visitor drops a coin, pays 0.0004 ETH (about 50 cents in December 2026) on Base in one transaction and gets one random NFT card from a fixed set of 100. There is no server: the site is static files on Cloudflare Pages (https://street-splatz.pages.dev), the card files are on IPFS, and one small contract on Base does the rest.
 
 All 100 cards are for sale. Nothing is held back. The pick uses public block data, so it is not verifiable randomness, and the site says so.
 
@@ -58,7 +58,7 @@ Without step 4 the site runs in preview mode: everything shows, the coin says Th
 
 | Command | What it does |
 |---|---|
-| `npm run build` | Builds the card files and the site into `site/dist`. This is Cloudflare Pages' build command. Reads `SITE_URL`, `VITE_CHAIN`, `VITE_CONTRACT_ADDRESS` and the optional `VITE_FIFTY_CENT_PRICE_ETH` and `VITE_OWNER_ADDRESS` (the wallet the owner page expects, default `0x068D...B96d`). |
+| `npm run build` | Builds the card files and the site into `site/dist`. This is Cloudflare Pages' build command. Reads `SITE_URL`, `VITE_CHAIN`, `VITE_CONTRACT_ADDRESS` and the optional `VITE_FIFTY_CENT_PRICE_ETH` (the price that shows "about 50 cents", default 0.0004; only needed if the price changes) and `VITE_OWNER_ADDRESS` (the wallet the owner page expects, default `0x068D...B96d`). |
 | `npm run ipfs:upload`, `ipfs:prepare`, `ipfs:verify` | Put the card files on IPFS and check them. See DEPLOY-ADVANCED.md. |
 | `npm run rehearse` | Runs the launch on a private copy of Base and prints PASS or FAIL. |
 | `npm run abi` | Recompiles the contract and refreshes the ABI the site uses. Run it after any contract change. |

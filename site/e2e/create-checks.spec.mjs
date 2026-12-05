@@ -4,7 +4,7 @@ import { getAddress, keccak256, toHex } from 'viem';
 import { CID } from 'multiformats/cid';
 import { sha256 } from 'multiformats/hashes/sha2';
 import {
-  DEFAULT_EXPECTED_OWNER, baseUriWarnings, cardImageCid, checkBaseUri, checkOwner, countGateways, defaultBaseUri, expectedOwnerFrom,
+  DEFAULT_EXPECTED_OWNER, baseUriWarnings, cardImageCid, checkBaseUri, checkOwner, countGateways, defaultBaseUri, gatewayFinding, IPFS_GATEWAYS, IPFS_GATEWAY_ROUTE, expectedOwnerFrom,
   ipfsCidOf, isFolderCid, isSpecialAddress, launchBlocks, ownerWarnings, panelMode, parseFolderCid, siteUrlProblem,
 } from '../src/create-checks.js';
 
@@ -155,6 +155,37 @@ test('c. gateway copies are counted against the uploaded sha256', () => {
   expect(countGateways([{ ok: true, sha256: want }, { ok: true, sha256: 'b'.repeat(64) }, { ok: true, sha256: null }], want)).toEqual({ match: 1, different: 2, failed: 0 });
   // Nothing recorded: any copy that opened counts.
   expect(countGateways([{ ok: true, sha256: 'x' }, { ok: false }], '')).toEqual({ match: 1, different: 0, failed: 1 });
+});
+
+test('c. one gateway with the uploaded bytes is enough, a second is a nice to have, and different bytes always block', () => {
+  const c = (match, different = 0, failed = 0) => ({ match, different, failed });
+  for (const mainnet of [true, false]) {
+    const verified = { verified: true, mainnet };
+    // Regression: two matching gateways used to be required. One gateway with the recorded sha256 proves the file.
+    expect(gatewayFinding(c(1, 0, 6), verified)).toBe('note');
+    expect(gatewayFinding(c(2, 0, 5), verified)).toBe('ok');
+    expect(gatewayFinding(c(7), verified)).toBe('ok');
+    expect(gatewayFinding(c(0, 0, 7), verified)).toBe(mainnet ? 'block' : 'warn');
+    // Different bytes from any gateway block, however many others match, on every network.
+    expect(gatewayFinding(c(6, 1), verified)).toBe('block');
+    expect(gatewayFinding(c(1, 1), { verified: false, mainnet })).toBe('block');
+    // Without the record nothing can be checked byte for byte: fewer than two answers needs a tick.
+    expect(gatewayFinding(c(1, 0, 6), { verified: false, mainnet })).toBe('warn');
+    expect(gatewayFinding(c(2, 0, 5), { verified: false, mainnet })).toBe('ok');
+  }
+  expect(gatewayFinding(c(0, 0, 7), { verified: false, mainnet: true })).toBe('block');
+  expect(gatewayFinding(c(0, 0, 7), { verified: false, mainnet: false })).toBe('warn');
+});
+
+test('c. the gateways are tried in a fixed order and every one of them is routed by the tests', () => {
+  expect(IPFS_GATEWAYS[0]).toBe('https://gateway.pinata.cloud/ipfs/');
+  expect(IPFS_GATEWAYS.length).toBeGreaterThanOrEqual(6);
+  for (const g of IPFS_GATEWAYS) {
+    expect(g).toMatch(/^https:\/\/[a-z0-9.-]+\/ipfs\/$/);
+    expect(IPFS_GATEWAY_ROUTE.test(`${g}bafy/1.json`)).toBe(true);
+  }
+  expect(IPFS_GATEWAY_ROUTE.test('https://evil.example/ipfs/bafy/1.json')).toBe(false);
+  expect(IPFS_GATEWAY_ROUTE.test('https://ipfs.io.evil.example/ipfs/bafy/1.json')).toBe(false);
 });
 
 test('c. wrangler.jsonc can never become the Pages project settings or replace the site', async () => {

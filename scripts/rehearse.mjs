@@ -15,8 +15,9 @@
 // The card files, two ways:
 //  - REAL IPFS, once assets/ipfs.json exists: the real build check must accept it, the page checks the real public
 //    gateways (fetched by Node, through the proxy when there is one, and handed to the page with the gateways' own
-//    CORS headers), and tokenURI, contractURI and the card pictures are fetched through two gateways and compared
-//    by sha256 with the files here.
+//    CORS headers), and tokenURI, contractURI and the card pictures are fetched through the gateways in order and
+//    compared by sha256 with the files here. One gateway with exactly those bytes is a pass (the count is printed);
+//    any gateway with different bytes is a FAIL. A gateway that answers 429 is left alone for as long as it asks.
 //  - SIMULATED IPFS, before that: the whole upload result is made in site/.rehearsal/ipfs-assets with the real
 //    CIDs worked out here (kubo settings), the card files pointed at the pictures folder as ipfs:prepare does, the new
 //    fingerprint, and assets/ipfs.json written the way the upload writes it. Local gateways serve those exact files.
@@ -40,6 +41,7 @@ const { abi } = await import(join(site, 'src', 'abi.js'));
 const { installMockWallet } = await import(join(site, 'e2e', 'mock-wallet.mjs'));
 const { serve } = await import(join(site, 'e2e', 'static-server.mjs'));
 const { DEFAULT_EXPECTED_OWNER } = await import(join(site, 'src', 'create-checks.js'));
+const { IPFS_GATEWAYS, IPFS_GATEWAY_ROUTE, MIN_MATCHING_GATEWAYS, WANT_MATCHING_GATEWAYS } = await import(join(site, 'src', 'ipfs-gateways.js'));
 const { folderCid, parseArgs, readContents, sha256, useProxyFromEnv } = await import('./ipfs/lib.mjs');
 const { ipfsRecordCheck } = await import('./lib/cardset.mjs');
 const { writeIpfsFixture, fixtureFile } = await import('./lib/ipfs-fixture.mjs');
@@ -58,7 +60,7 @@ const CREATE_PORT = Number(process.env.REHEARSE_CREATE_PORT || 4620);
 const LIVE_PORT = Number(process.env.REHEARSE_LIVE_PORT || 4621);
 const SITE_URL = 'https://street-splatz.pages.dev';
 const OWNER = viem.getAddress(process.env.VITE_OWNER_ADDRESS || DEFAULT_EXPECTED_OWNER);
-const PRICE = viem.parseEther('0.0003');
+const PRICE = viem.parseEther('0.0004');
 const CHAIN_ID = 8453;
 const out = join(site, '.rehearsal');
 
@@ -128,8 +130,15 @@ function buildCheckArgs(argv) {
 }
 
 // ---------- the card files on IPFS ----------
-const GATEWAY_ROUTE = /^https:\/\/(ipfs\.io|dweb\.link|gateway\.pinata\.cloud)\/ipfs\//;
-const REAL_GATEWAYS = ['https://gateway.pinata.cloud/ipfs/', 'https://ipfs.io/ipfs/', 'https://dweb.link/ipfs/', 'https://w3s.link/ipfs/'];
+const GATEWAY_ROUTE = IPFS_GATEWAY_ROUTE;
+const REAL_GATEWAYS = IPFS_GATEWAYS;
+// Gateways that answered 429 are not asked again until their Retry-After (at most 15 minutes) has passed.
+const cooling = new Map(); // host -> { until, acao }
+const coolingFor = (host) => { const c = cooling.get(host); return c && c.until > Date.now() ? c : null; };
+function noteBusy(host, res) {
+  const after = Number(res.headers.get('retry-after'));
+  cooling.set(host, { until: Date.now() + Math.min(after > 0 ? after : 60, 900) * 1000, acao: res.headers.get('access-control-allow-origin') });
+}
 let ipfs = null; // { mode, baseUri, record, provenance, metadataDir, pngDir, imagesCid, metadataCid, fixture?, gateways, servers }
 
 async function prepareIpfs() {
@@ -172,35 +181,45 @@ async function routeGateways(page) {
       if (!body) return route.fulfill({ status: 404, body: 'not found' });
       return route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*' }, contentType: name.endsWith('.png') ? 'image/png' : 'application/json', body });
     }
+    const busy = coolingFor(url.host);
+    if (busy) return route.fulfill({ status: 429, headers: busy.acao ? { 'access-control-allow-origin': busy.acao } : {}, body: 'too many requests (the gateway asked to wait)' }).catch(() => {});
     try {
-      const res = await fetch(url, { redirect: 'follow' });
+      const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30_000) });
+      if (res.status === 429) noteBusy(url.host, res);
       const headers = {};
       const acao = res.headers.get('access-control-allow-origin');
       if (acao) headers['access-control-allow-origin'] = acao;
-      return route.fulfill({ status: res.status, headers, contentType: res.headers.get('content-type') || undefined, body: Buffer.from(await res.arrayBuffer()) });
-    } catch { return route.abort(); }
+      return await route.fulfill({ status: res.status, headers, contentType: res.headers.get('content-type') || undefined, body: Buffer.from(await res.arrayBuffer()) });
+    } catch { return route.abort().catch(() => {}); }
   });
 }
 
-// One IPFS file through every gateway until two give exactly the expected bytes. Busy gateways get two more tries.
+// One IPFS file through the gateways in order until WANT_MATCHING_GATEWAYS give exactly the expected bytes.
+// ok: at least MIN_MATCHING_GATEWAYS (one) matched and none gave different bytes. Busy gateways (429, 5xx) get a few
+// more tries with a growing pause; a 429 also leaves that gateway alone for as long as it asks.
 async function throughGateways(cid, name, expectedSha) {
   const good = [];
   const bad = [];
   for (const g of ipfs.gateways) {
-    if (good.length >= 2) break;
+    if (good.length >= WANT_MATCHING_GATEWAYS) break;
+    const host = new URL(g).host;
     let result = 'no answer';
     for (let i = 1; i <= 3; i++) {
+      if (REAL_IPFS && coolingFor(host)) { result = 'HTTP 429 (asked to wait)'; break; }
       try {
         const res = await fetch(`${g}${cid}/${name}`, { redirect: 'follow', signal: AbortSignal.timeout(60_000) });
         if (res.ok) { const sha = sha256(Buffer.from(await res.arrayBuffer())); result = sha === expectedSha ? 'match' : 'DIFFERENT BYTES'; break; }
         result = `HTTP ${res.status}`;
+        if (res.status === 429 && REAL_IPFS) noteBusy(host, res);
+        await res.body?.cancel().catch(() => {});
         if (res.status !== 429 && res.status < 500) break;
       } catch (err) { result = err.name; }
-      await new Promise((r) => setTimeout(r, 1500 * i));
+      if (i < 3) await new Promise((r) => setTimeout(r, 1500 * 2 ** (i - 1)));
     }
-    (result === 'match' ? good : bad).push(`${new URL(g).host}${result === 'match' ? '' : `: ${result}`}`);
+    (result === 'match' ? good : bad).push(`${host}${result === 'match' ? '' : `: ${result}`}`);
   }
-  return { ok: good.length >= 2 && !bad.some((b) => b.includes('DIFFERENT')), good, bad };
+  const ok = good.length >= MIN_MATCHING_GATEWAYS && !bad.some((b) => b.includes('DIFFERENT'));
+  return { ok, good, bad, detail: `matched on ${good.length}: ${[...good, ...bad].join(', ')}` };
 }
 const fileSha = (path) => sha256(readFileSync(path));
 
@@ -267,7 +286,7 @@ async function ownerTxCost(fromBlock, toBlock) {
 
 // ---------- the run ----------
 async function main() {
-  console.log(`Rehearsal: Base mainnet fork of ${FORK_URL} at ${RPC}. Owner ${OWNER}. Price 0.0003 ETH.`);
+  console.log(`Rehearsal: Base mainnet fork of ${FORK_URL} at ${RPC}. Owner ${OWNER}. Price 0.0004 ETH.`);
   const anvil = await startAnvil();
   const servers = [];
   let browser;
@@ -339,6 +358,10 @@ async function main() {
     check('the review has nothing to tick: the card files came through the gateways byte for byte', found.length === 0
       && await admin.page.locator('#cwBlockBox').isHidden() && await admin.page.locator('#cwOwnerBox').isHidden() && await admin.page.locator('#cwWarnBox').isHidden(),
     found.map((w) => w.slice(0, 200)).join(' | '));
+    const ipfsNotes = await admin.page.locator('#cwIpfsNotes .create-note').allInnerTexts().catch(() => []);
+    for (const n of ipfsNotes) note(`owner page IPFS check: ${n}`);
+    check('the owner page found the uploaded bytes of collection.json, 1.json and 001.png on at least 1 gateway each',
+      ['collection.json', '1.json', '001.png'].every((f) => ipfsNotes.some((n) => n.includes(`/${f}: the uploaded bytes`) && !/through 0 of/.test(n))), ipfsNotes.join(' | '));
     check('the real-money confirm shows for Base', await admin.page.locator('#cwMainnet').isVisible());
     await admin.page.locator('#cwMainnetOk').check();
     await admin.page.locator('#cwSend').click();
@@ -414,22 +437,22 @@ async function main() {
     // What a wallet or marketplace would fetch: the files behind tokenURI and contractURI, and each pulled card's picture.
     for (const n of pulled) {
       const card = await throughGateways(ipfs.metadataCid, `${n}.json`, fileSha(join(ipfs.metadataDir, `${n}.json`)));
-      check(`tokenURI ${n}: ${n}.json comes through 2 gateways byte for byte`, card.ok, [...card.good, ...card.bad].join(', '));
+      check(`tokenURI ${n}: ${n}.json comes through at least 1 gateway byte for byte, and none gives other bytes`, card.ok, card.detail);
       const image = JSON.parse(readFileSync(join(ipfs.metadataDir, `${n}.json`), 'utf8')).image;
       const pic = String(n).padStart(3, '0');
       check(`card ${n}'s picture is ipfs://<pictures folder>/${pic}.png`, image === `ipfs://${ipfs.imagesCid}/${pic}.png`);
       const png = await throughGateways(ipfs.imagesCid, `${pic}.png`, fileSha(join(ipfs.pngDir, `${pic}.png`)));
-      check(`card ${n}'s picture comes through 2 gateways byte for byte`, png.ok, [...png.good, ...png.bad].join(', '));
+      check(`card ${n}'s picture comes through at least 1 gateway byte for byte, and none gives other bytes`, png.ok, png.detail);
     }
     const coll = await throughGateways(ipfs.metadataCid, 'collection.json', fileSha(join(ipfs.metadataDir, 'collection.json')));
-    check('contractURI: collection.json comes through 2 gateways byte for byte', coll.ok, [...coll.good, ...coll.bad].join(', '));
+    check('contractURI: collection.json comes through at least 1 gateway byte for byte, and none gives other bytes', coll.ok, coll.detail);
     check('on chain: 97 cards left', (await readAt(machine, 'machineState'))[1] === 97n);
-    check('the machine holds exactly 3 x 0.0003 ETH', (await balance(machine)) === 3n * PRICE, `${viem.formatEther(await balance(machine))} ETH`);
+    check('the machine holds exactly 3 x 0.0004 ETH', (await balance(machine)) === 3n * PRICE, `${viem.formatEther(await balance(machine))} ETH`);
     check('the owner paid nothing for the buyer\'s pulls', (await balance(OWNER)) === ownerBeforePulls);
 
     // 5. Withdraw.
     await owner.page.reload();
-    await owner.page.locator('#adBalance', { hasText: '0.0009 ETH' }).waitFor({ timeout: 60_000 });
+    await owner.page.locator('#adBalance', { hasText: '0.0012 ETH' }).waitFor({ timeout: 60_000 });
     await owner.page.locator('#adConnect').click();
     await owner.page.locator('#adAccount', { hasText: 'is the owner.' }).waitFor();
     const beforeWithdraw = await balance(OWNER);
@@ -439,7 +462,7 @@ async function main() {
     const afterWithdraw = await balance(OWNER);
     const [withdrawTx] = await ownerTxCost(blockBefore + 1n, await client.getBlockNumber({ cacheTime: 0 }));
     const received = afterWithdraw - beforeWithdraw + withdrawTx.cost;
-    check('withdraw: the owner received exactly 3 x 0.0003 = 0.0009 ETH', received === 3n * PRICE,
+    check('withdraw: the owner received exactly 3 x 0.0004 = 0.0012 ETH', received === 3n * PRICE,
       `balance +${viem.formatEther(afterWithdraw - beforeWithdraw)} ETH after paying ${viem.formatEther(withdrawTx.cost)} ETH gas for the withdraw itself`);
     check('the machine is empty after withdraw', (await balance(machine)) === 0n);
 

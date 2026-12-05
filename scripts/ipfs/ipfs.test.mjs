@@ -12,26 +12,48 @@ import { upload } from '../ipfs-upload.mjs';
 import { verify } from '../ipfs-verify.mjs';
 import { startFakePinata } from './fake-pinata.mjs';
 import { ipfsRecordCheck } from '../lib/cardset.mjs';
-import { writeIpfsFixture } from '../lib/ipfs-fixture.mjs';
+import { PLACEHOLDER_CID, writeIpfsFixture, writePreUploadCards } from '../lib/ipfs-fixture.mjs';
 import { REPO, TOTAL, folderCid, imageNames, pad, paths, readContents, folderFiles } from './lib.mjs';
 
 const IMG = 'bafybeicsof25lrr2433nnwzqdvdn3wn5mifrhjc3exmejpugmrxkd2ff3e';
 const quiet = () => {};
 const temps = [];
-// A copy of everything the scripts read, so the real assets are never touched.
+// A copy of everything the scripts read, so the real assets are never touched. It is always the card set as it was
+// before any upload (image lines at ipfs://REPLACE_CID/, the matching fingerprint, no ipfs.json), whatever state the
+// real assets/ are in, so these tests pass both before and after the real upload.
 function copyRepo() {
   const root = mkdtempSync(join(tmpdir(), 'splatz-ipfs-'));
   temps.push(root);
-  for (const d of ['png', 'metadata', 'web']) cpSync(join(REPO, 'assets', d), join(root, 'assets', d), { recursive: true });
-  cpSync(join(REPO, 'assets', 'provenance.json'), join(root, 'assets', 'provenance.json'));
+  for (const d of ['png', 'web']) cpSync(join(REPO, 'assets', d), join(root, 'assets', d), { recursive: true });
+  writePreUploadCards({ sourceAssets: join(REPO, 'assets'), assetsDir: join(root, 'assets') });
   return root;
 }
 after(() => { for (const t of temps) rmSync(t, { recursive: true, force: true }); });
 const json = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
+describe('the test copies of the card set', () => {
+  // Regression: these tests used to read the real assets/ and broke once the real upload rewrote them.
+  test('are the card set before any upload, whether assets/ is before or after the upload', async () => {
+    const before = copyRepo();
+    const metadata = (root) => readdirSync(join(root, 'assets', 'metadata')).sort().map((f) => readFileSync(join(root, 'assets', 'metadata', f)).toString('base64')).join();
+    for (let n = 1; n <= TOTAL; n++) assert.equal(json(join(before, 'assets', 'metadata', `${pad(n)}.json`)).image, `ipfs://${PLACEHOLDER_CID}/${pad(n)}.png`);
+    assert.equal(json(join(before, 'assets', 'provenance.json')).provenance, provenanceOf(paths(before)));
+    assert.throws(() => readFileSync(paths(before).ipfsJson), /ENOENT/);
+    // From a card set that was uploaded (to a made up folder): byte for byte the same "before" copy.
+    const dir = mkdtempSync(join(tmpdir(), 'splatz-after-'));
+    temps.push(dir);
+    const uploaded = await writeIpfsFixture({ sourceAssets: join(REPO, 'assets'), dir: join(dir, 'uploaded'), imagesCid: IMG, metadataCid: 'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi', siteUrl: 'https://street-splatz.pages.dev' });
+    const again = join(dir, 'again');
+    cpSync(join(REPO, 'assets', 'png'), join(again, 'assets', 'png'), { recursive: true });
+    writePreUploadCards({ sourceAssets: uploaded.assetsDir, assetsDir: join(again, 'assets') });
+    assert.equal(metadata(again), metadata(before));
+    assert.equal(json(join(again, 'assets', 'provenance.json')).provenance, json(join(before, 'assets', 'provenance.json')).provenance);
+  });
+});
+
 describe('ipfs:prepare', () => {
   test('changes only the image line, and proves it', () => {
-    const text = readFileSync(join(REPO, 'assets', 'metadata', '007.json'), 'utf8');
+    const text = readFileSync(join(copyRepo(), 'assets', 'metadata', '007.json'), 'utf8');
     const { text: next, changedLines } = retarget(text, 7, IMG);
     assert.equal(changedLines, 1);
     const a = text.split('\n'); const b = next.split('\n');
@@ -290,8 +312,8 @@ describe('the build check of assets/ipfs.json', () => {
 
   test('a record that does not match the card files stops the build', async () => {
     const cases = [
-      ['the old fingerprint in ipfs.json', (f) => edit(f.ipfsFile, (j) => ({ ...j, provenance: json(join(REPO, 'assets', 'provenance.json')).provenance })), /assets\/ipfs\.json says the card fingerprint is/],
-      ['ipfs.json committed without the rewritten card files', (f) => cpSync(join(REPO, 'assets', 'metadata'), join(f.assetsDir, 'metadata'), { recursive: true }), /do not point at ipfs:\/\//],
+      ['the old fingerprint in ipfs.json', (f) => edit(f.ipfsFile, (j) => ({ ...j, provenance: json(join(copyRepo(), 'assets', 'provenance.json')).provenance })), /assets\/ipfs\.json says the card fingerprint is/],
+      ['ipfs.json committed without the rewritten card files', (f) => cpSync(join(copyRepo(), 'assets', 'metadata'), join(f.assetsDir, 'metadata'), { recursive: true }), /do not point at ipfs:\/\//],
       ['a stale assets/provenance.json', (f) => edit(join(f.assetsDir, 'provenance.json'), (j) => ({ ...j, provenance: `0x${'0'.repeat(63)}1` })), /assets\/provenance\.json says/],
       ['the card files folder still sending', (f) => edit(f.ipfsFile, (j) => ({ ...j, metadata: { ...j.metadata, status: 'sending' } })), /metadata folder is "sending"/],
       ['no images folder', (f) => edit(f.ipfsFile, (j) => ({ ...j, images: null })), /images folder is "missing"/],
@@ -342,32 +364,65 @@ describe('ipfs:verify with fake gateways', () => {
     const r = await verify({ root, gateways: [a.gateway, b.gateway], fetchOptions: fast, log: quiet });
     assert.equal(r.ok, true);
     assert.equal(r.parts.images.passed, 100);
+    assert.equal(r.parts.images.matchedTwice, 100);
     assert.equal(r.parts.metadata.passed, 101);
+    assert.equal(r.parts.metadata.matchedTwice, 101);
     assert.deepEqual(r.parts.images.perGateway, { [a.gateway]: 100, [b.gateway]: 100 });
     assert.ok(json(paths(root).ipfsJson).metadata.verifiedAt);
   });
 
-  test('a busy or dead gateway is retried or skipped, and a third one fills in', async () => {
+  test('a busy or dead gateway is retried or skipped, and the next one in order fills in', async () => {
     b.opts.down = true;
     c.opts.busyFirst = 3;
     try {
       const r = await verify({ root, parts: ['metadata'], gateways: [a.gateway, b.gateway, c.gateway], fetchOptions: fast, log: quiet });
       assert.equal(r.ok, true);
       assert.equal(r.parts.metadata.perGateway[c.gateway], 101);
-      // With only one gateway left, it fails.
-      const lone = await verify({ root, parts: ['metadata'], gateways: [a.gateway, b.gateway], fetchOptions: fast, log: quiet });
-      assert.equal(lone.ok, false);
-      assert.match(lone.parts.metadata.problems[0], /matched on 1 gateway/);
+      assert.equal(r.parts.metadata.matchedTwice, 101);
     } finally { b.opts.down = false; c.opts.busyFirst = 0; }
   });
 
-  test('different bytes from any gateway fail the check', async () => {
+  test('one gateway with the recorded bytes is a pass when the others are rate limited or down, and the count says so', async () => {
+    b.opts.busyAlways = true;
+    c.opts.down = true;
+    const lines = [];
+    try {
+      const getsBefore = b.log.gets.length;
+      const r = await verify({ root, parts: ['metadata'], gateways: [a.gateway, b.gateway, c.gateway], concurrency: 2, fetchOptions: fast, log: (l) => lines.push(l) });
+      assert.equal(r.ok, true);
+      assert.equal(r.parts.metadata.passed, 101);
+      assert.equal(r.parts.metadata.matchedTwice, 0);
+      assert.equal(r.parts.metadata.perGateway[a.gateway], 101);
+      assert.ok(Object.values(r.parts.metadata.matches).every((n) => n === 1));
+      // The rate limited gateway was asked a bounded number of times per file (fast: 2 tries), with a pause between.
+      assert.equal(b.log.gets.length - getsBefore, 101 * fast.tries);
+      assert.ok(lines.some((l) => l.includes('101 of 101 files matched sha256 on at least 1 gateway (0 of them on 2). PASS')), lines.join('\n'));
+    } finally { b.opts.busyAlways = false; c.opts.down = false; }
+  });
+
+  test('no gateway with the recorded bytes fails the check', async () => {
+    a.opts.down = true;
+    b.opts.busyAlways = true;
+    try {
+      const r = await verify({ root, parts: ['metadata'], gateways: [a.gateway, b.gateway], fetchOptions: fast, log: quiet });
+      assert.equal(r.ok, false);
+      assert.equal(r.parts.metadata.passed, 0);
+      assert.match(r.parts.metadata.problems.find((x) => x.startsWith('1.json')), /matched on 0 gateways, needs at least 1\..*HTTP 504.*HTTP 429/);
+    } finally { a.opts.down = false; b.opts.busyAlways = false; }
+  });
+
+  test('different bytes from any gateway fail the check, even when two others match', async () => {
     const cid = json(paths(root).ipfsJson).images.cid;
     c.opts.corrupt = { cid, name: '042.png' };
     try {
       const r = await verify({ root, parts: ['images'], gateways: [c.gateway, a.gateway, b.gateway], fetchOptions: fast, log: quiet });
       assert.equal(r.ok, false);
+      assert.equal(r.parts.images.matches['042.png'], 2);
       assert.ok(r.parts.images.problems.some((x) => x.startsWith('042.png') && x.includes('different bytes')));
+      // The same with the only matching gateway first: one match does not excuse a wrong copy.
+      const one = await verify({ root, parts: ['images'], gateways: [a.gateway, c.gateway], fetchOptions: fast, log: quiet });
+      assert.equal(one.ok, false);
+      assert.ok(one.parts.images.problems.some((x) => x.startsWith('042.png') && x.includes('different bytes')));
     } finally { c.opts.corrupt = null; }
   });
 

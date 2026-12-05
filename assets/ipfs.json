@@ -517,6 +517,11 @@
         "bytes": 526885,
         "sha256": "f91f356cd72f38a3ad5349e349dd0c81499f01037d82b81b40545773c6988b6d"
       }
+    ],
+    "verifiedAt": "2026-12-05T21:07:16.870Z",
+    "verifiedOn": [
+      "https://gateway.pinata.cloud/ipfs/",
+      "https://ipfs.filebase.io/ipfs/"
     ]
   },
   "metadata": {
@@ -1041,6 +1046,11 @@
         "bytes": 260,
         "sha256": "4f32ebe5b0b002a72119ec8351884fd6a4be4d63d8a20e6a5d10f5bfad7b0739"
       }
+    ],
+    "verifiedAt": "2026-12-05T21:12:01.225Z",
+    "verifiedOn": [
+      "https://gateway.pinata.cloud/ipfs/",
+      "https://ipfs.filebase.io/ipfs/"
     ]
   },
   "siteUrl": "https://street-splatz.pages.dev",

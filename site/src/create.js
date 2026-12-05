@@ -17,7 +17,7 @@ import {
 } from './config.js';
 import {
   DEFAULT_PRICE_ETH, IPFS_GATEWAYS, baseUriWarnings, cardImageCid, checkBaseUri, checkOwner, checkPrice, checkProvenance,
-  countGateways, defaultBaseUri, ipfsCidOf, launchBlocks, ownerWarnings, siteUrlProblem,
+  countGateways, defaultBaseUri, gatewayFinding, ipfsCidOf, launchBlocks, ownerWarnings, siteUrlProblem,
 } from './create-checks.js';
 
 export * from './create-checks.js';
@@ -228,7 +228,8 @@ async function loads(url, origin) {
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-// One file through one gateway: { ok, bytes, sha256 }. A busy gateway (429, 5xx, no answer) gets two more tries.
+// One file through one gateway: { ok, bytes, sha256 }. A busy gateway (429, 5xx, no answer) gets two more tries,
+// unless it said to wait longer than a few seconds.
 async function fetchFile(url, { tries = 3, timeoutMs = 15_000 } = {}) {
   for (let i = 1; ; i++) {
     const ctrl = new AbortController();
@@ -242,7 +243,9 @@ async function fetchFile(url, { tries = 3, timeoutMs = 15_000 } = {}) {
         try { sha256 = hex(await crypto.subtle.digest('SHA-256', bytes)); } catch { /* no hashing outside https */ }
         return { ok: true, bytes, sha256 };
       }
-      retry = res.status === 429 || res.status >= 500;
+      // A gateway that asks to wait longer than a few seconds (Retry-After) is not asked again now.
+      const after = Number(res.headers.get('retry-after'));
+      retry = (res.status === 429 && !(after > 5)) || res.status >= 500;
     } catch { /* no answer */ } finally { clearTimeout(timer); }
     if (!retry || i >= tries) return { ok: false };
     await pause(600 * i);
@@ -254,51 +257,78 @@ const asJson = (r) => {
 };
 const isPng = (r) => !!r?.ok && [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((b, i) => r.bytes[i] === b);
 
-// Card files on IPFS: collection.json and card 1 must come through at least two public gateways, and card 1's
-// picture must be an ipfs:// link to card 001 in the uploaded pictures folder that comes through two gateways too.
-// When the build knows the uploaded files (assets/ipfs.json), every copy is compared with their sha256: a gateway
-// serving other bytes stops everything. On Base, card files that open nowhere or a wrong pictures folder stop it too.
-const NEED_GATEWAYS = 2;
+// Card files on IPFS: collection.json, card 1 and card 1's picture (an ipfs:// link to 001.png in the uploaded
+// pictures folder) are fetched through every public gateway in IPFS_GATEWAYS, one request per gateway and file.
+// When the build knows the uploaded files (assets/ipfs.json), every copy is compared with their sha256, and one
+// gateway giving exactly those bytes proves the file is published and right: none stops it on Base, one is shown
+// as a note, nothing to tick (a second is nice to have; busy public gateways answer 429). A gateway serving other
+// bytes stops everything, on any network. The rule itself is gatewayFinding in create-checks.js.
+const hostOf = (g) => new URL(g).host;
 async function ipfsChecks(cid, mainnet) {
   const blocks = [];
   const warnings = [];
+  const notes = [];
   const hardOnBase = (text) => (mainnet ? blocks : warnings).push(text);
   const known = buildIpfs.ready && cid === buildIpfs.metadataCid ? buildIpfs.sha256 || {} : null;
+  const total = IPFS_GATEWAYS.length;
   const where = (path) => IPFS_GATEWAYS.map((g) => `${g}${cid}/${path}`);
   const [collections, cards] = await Promise.all(['collection.json', '1.json'].map((p) => Promise.all(where(p).map((u) => fetchFile(u)))));
   // With the uploaded sha256 known, any answer is compared byte for byte. Without, an answer must at least be JSON.
   const view = (list) => list.map((r) => ({ ok: known ? r.ok : !!asJson(r), sha256: r.sha256 }));
+  const matchedOn = (list, expected, accept) => IPFS_GATEWAYS.filter((g, i) => accept(list[i]) && (!expected || list[i].sha256 === expected)).map(hostOf);
   const coll = countGateways(view(collections), known?.collection);
   const card = countGateways(view(cards), known?.card1);
+  const verified = !!known;
+  const levels = [gatewayFinding(coll, { verified, mainnet }), gatewayFinding(card, { verified, mainnet })];
   if (coll.different || card.different) {
     blocks.push(`A public IPFS gateway served ${coll.different ? 'a collection.json' : 'a 1.json'} from ipfs://${cid}/ that is not the file that was uploaded (its sha256 is different). Do not create the machine. Send this to the assistant.`);
   }
-  const fewest = Math.min(coll.match, card.match);
-  const counts = `This page could open ipfs://${cid}/collection.json through ${coll.match} and ipfs://${cid}/1.json through ${card.match} of ${IPFS_GATEWAYS.length} public IPFS gateways.`;
-  if (fewest === 0 && mainnet) {
+  const counts = `This page could open ipfs://${cid}/collection.json through ${coll.match} and ipfs://${cid}/1.json through ${card.match} of ${total} public IPFS gateways.`;
+  if (verified) {
+    const line = (name, list, expected) => {
+      const hosts = matchedOn(view(list), expected, (r) => r.ok);
+      return `${name}: the uploaded bytes (sha256 checked) through ${hosts.length} of ${total} public IPFS gateways${hosts.length ? ` (${hosts.join(', ')})` : ''}.`;
+    };
+    notes.push(line(`ipfs://${cid}/collection.json`, collections, known.collection), line(`ipfs://${cid}/1.json`, cards, known.card1));
+    if (Math.min(coll.match, card.match) === 0 && !coll.different && !card.different) {
+      hardOnBase(`${counts} At least one gateway must give exactly the uploaded bytes for each before the machine is created. Public gateways are sometimes busy: wait a few minutes, select Change details, then Check details again.`);
+    }
+  } else if (levels.includes('block') && !coll.different && !card.different) {
     blocks.push(`${counts} On Base at least one must work for each before the machine is created. Public gateways are sometimes busy: wait a few minutes, select Change details, then Check details again.`);
-  } else if (fewest < NEED_GATEWAYS) {
-    warnings.push(`${counts} It needs at least ${NEED_GATEWAYS} for each. Open ${where('1.json')[0]} in a new tab and check it shows card details before you go on.`);
+  } else if (levels.includes('warn')) {
+    warnings.push(`${counts} Without the IPFS record of the upload this page cannot check the bytes, so it needs at least 2 for each. Open ${where('1.json')[0]} in a new tab and check it shows card details before you go on.`);
   }
   // Card 1's picture line, from copies that are the uploaded file (or any JSON copy when nothing is recorded).
   const good = cards.filter((r, i) => view(cards)[i].ok && (!known || r.sha256 === known.card1)).map(asJson).filter(Boolean);
   const images = [...new Set(good.map((c) => c.image))];
-  if (!images.length) return { blocks, warnings };
+  if (!images.length) return { blocks, warnings, notes };
   const imageCid = images.length === 1 ? cardImageCid(images[0], 1) : null;
   if (!imageCid) {
     hardOnBase(`Card 1's picture is ${images.join(' or ')}, not an ipfs:// link to 001.png in an IPFS folder. Wallets and marketplaces would not show it.`);
-    return { blocks, warnings };
+    return { blocks, warnings, notes };
   }
   if (buildIpfs.imagesCid && imageCid !== buildIpfs.imagesCid) {
     hardOnBase(`Card 1's picture is in the IPFS folder ${imageCid}, not the picture folder this site was built with (${buildIpfs.imagesCid}).`);
   }
   const pictures = await Promise.all(IPFS_GATEWAYS.map((g) => fetchFile(`${g}${imageCid}/001.png`, { timeoutMs: 20_000 })));
-  const pic = countGateways(pictures.map((r) => ({ ok: isPng(r), sha256: r.sha256 })), imageCid === buildIpfs.imagesCid ? known?.image1 : null);
+  const picKnown = imageCid === buildIpfs.imagesCid ? known?.image1 : null;
+  const picView = pictures.map((r) => ({ ok: isPng(r), sha256: r.sha256 }));
+  const pic = countGateways(picView, picKnown);
   if (pic.different) blocks.push(`A public IPFS gateway served a card 1 picture from ipfs://${imageCid}/ that is not the picture that was uploaded (its sha256 is different). Do not create the machine. Send this to the assistant.`);
-  if (pic.match < NEED_GATEWAYS) {
-    warnings.push(`Card 1's picture (${images[0]}) opened through ${pic.match} of ${IPFS_GATEWAYS.length} public IPFS gateways. It needs at least ${NEED_GATEWAYS}. Open ${IPFS_GATEWAYS[0]}${imageCid}/001.png in a new tab and check it shows the card.`);
+  const picLevel = gatewayFinding(pic, { verified: !!picKnown, mainnet });
+  if (picKnown) {
+    const hosts = matchedOn(picView, picKnown, (r) => r.ok);
+    notes.push(`ipfs://${imageCid}/001.png: the uploaded bytes (sha256 checked) through ${hosts.length} of ${total} public IPFS gateways${hosts.length ? ` (${hosts.join(', ')})` : ''}.`);
+    if (pic.match === 0 && !pic.different) {
+      hardOnBase(`Card 1's picture (${images[0]}) came through none of the ${total} public IPFS gateways with the uploaded bytes. At least one must give exactly the uploaded picture before the machine is created. Wait a few minutes, select Change details, then Check details again.`);
+    }
+  } else if (picLevel === 'warn' || (picLevel === 'block' && !pic.different)) {
+    warnings.push(`Card 1's picture (${images[0]}) opened through ${pic.match} of ${total} public IPFS gateways. Without the IPFS record of the upload it needs at least 2. Open ${IPFS_GATEWAYS[0]}${imageCid}/001.png in a new tab and check it shows the card.`);
   }
-  return { blocks, warnings };
+  if (verified && [...levels, picKnown ? picLevel : 'ok'].includes('note')) {
+    notes.push('A file that came through one gateway only is fine: those are exactly the uploaded bytes, so it is published and right. A second gateway is nice to have, not needed.');
+  }
+  return { blocks, warnings, notes };
 }
 
 // Checks that need the network: is the owner a contract, and do the card files load.
@@ -308,10 +338,12 @@ async function findingsFor(values) {
   const owners = ownerWarnings({ owner: values.owner, account: C.session?.account, expected: expectedOwner });
   // On Base a wrong card files folder is a block (above), so it is not repeated as a warning.
   const warnings = net.mainnet ? [] : baseUriWarnings(values.baseUri, buildSiteUrl, buildIpfs);
+  // What the gateway check found, shown on the review with nothing to tick.
+  const notes = [];
   const cid = ipfsCidOf(values.baseUri);
   const origin = cid ? null : new URL(values.baseUri).origin;
   const jobs = [
-    cid ? ipfsChecks(cid, net.mainnet).then((r) => { blocks.push(...r.blocks); warnings.push(...r.warnings); })
+    cid ? ipfsChecks(cid, net.mainnet).then((r) => { blocks.push(...r.blocks); warnings.push(...r.warnings); notes.push(...r.notes); })
       : Promise.all([loads(`${values.baseUri}collection.json`), loads(`${values.baseUri}1.json`, origin)]).then(([a, b]) => {
         if (!a || !b) {
           warnings.push(`This page could not open the card files at ${values.baseUri}collection.json and ${values.baseUri}1.json, or card 1's picture is not on ${origin}. Open both links in a new tab and check they show card details before you go on.`);
@@ -329,7 +361,7 @@ async function findingsFor(values) {
     }));
   }
   await Promise.all(jobs);
-  return { blocks, owners, warnings };
+  return { blocks, owners, warnings, notes };
 }
 
 let reviewRun = 0;
@@ -346,7 +378,7 @@ async function review(e) {
   let found;
   try { found = await findingsFor(values); } catch (err) {
     console.warn(err);
-    found = { blocks: ['This page could not finish its checks. Select Change details, then Check details again.'], owners: [], warnings: [] };
+    found = { blocks: ['This page could not finish its checks. Select Change details, then Check details again.'], owners: [], warnings: [], notes: [] };
   }
   C.checking = false;
   if (run !== reviewRun) return;
@@ -364,6 +396,7 @@ async function review(e) {
     row('Price', `${formatEther(values.price)} ETH a pull`, h('span', { class: 'create-note' }, `For developers: ${values.price} wei`)),
     row('Card fingerprint', values.provenance, h('span', { class: 'create-note' }, 'It can never change.')),
     row('Sale', 'Starts closed. Nobody can buy until you open it on this page.'),
+    ...(found.notes?.length ? [h('div', { id: 'cwIpfsNotes' }, h('dt', null, 'IPFS check'), h('dd', null, ...found.notes.map((n) => h('span', { class: 'create-note' }, n))))] : []),
   );
   $('cwBlockList').replaceChildren(...C.blocks.map((w) => h('li', null, w)));
   $('cwOwnerWarnList').replaceChildren(...C.ownerWarnings.map((w) => h('li', null, w)));
