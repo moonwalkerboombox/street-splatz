@@ -1,6 +1,6 @@
 # Street Splatz
 
-Street Splatz is a website that looks like an old school gumball machine. A visitor drops a coin, pays 0.0003 ETH (about 50 cents) on Base in one transaction and gets one random NFT card from a fixed set of 100. There is no server: the site is static files on Cloudflare, and one small contract on Base does the rest.
+Street Splatz is a website that looks like an old school gumball machine. A visitor drops a coin, pays 0.0003 ETH (about 40 cents in December 2026; see the price decision in contracts/DEPLOY.md) on Base in one transaction and gets one random NFT card from a fixed set of 100. There is no server: the site is static files on Cloudflare Pages (https://street-splatz.pages.dev), the card files are on IPFS, and one small contract on Base does the rest.
 
 All 100 cards are for sale. Nothing is held back. The pick uses public block data, so it is not verifiable randomness, and the site says so.
 
@@ -15,13 +15,15 @@ All 100 cards are for sale. Nothing is held back. The pick uses public block dat
 | `scripts/sync-abi.mjs` | Copies the compiled contract ABI into `site/src/abi.js` so the site and the contract cannot drift. |
 | `scripts/check-build-env.mjs` | Stops `npm run build` when the settings would publish a broken site. |
 | `scripts/deploy-local.mjs` | Deploys the contract to a local test chain for a rehearsal. |
+| `scripts/ipfs-*.mjs`, `scripts/ipfs/` | Puts the card art and card files on IPFS through Pinata, and checks them. See DEPLOY-ADVANCED.md. |
+| `scripts/rehearse.mjs` | The whole launch on a private copy of Base (`npm run rehearse`). |
 | `contracts/` | The `SplatzMachine` contract, its tests and the deploy script. Foundry is installed from npm. |
 | `contracts/DEPLOY.md` | The launch runbook. Start there when it is time to go live. |
 | `contracts/DEPLOY-ADVANCED.md` | The command line way to create the machine, publish its source and run the owner commands, for developers. |
 | `site/` | The website (Vite and viem). `index.html` is the machine. `admin.html` is the owner page at `/admin`. |
 | `site/e2e/` | End to end tests that drive the real built page against the real contract on a local chain. |
 | `site/public/_headers` | Cloudflare caching and cross site rules for the card files. |
-| `wrangler.jsonc` | Cloudflare Workers settings. It serves `site/dist` as static files. |
+| `wrangler.jsonc` | Settings for wrangler's local server, used only by the tests of the response headers. The live site is a Cloudflare Pages project and ignores it. |
 | `.github/workflows/ci.yml` | Runs every test on each push and pull request. |
 | `docs/` | The build brief and the approved visual mockup. |
 
@@ -34,9 +36,9 @@ npm run setup            # one time: installs the contract and site tools
 npm test                 # contract tests, then the end to end tests
 ```
 
-To run one half only, use `npm run test:contracts` or `npm run test:e2e`.
+To run one part only, use `npm run test:contracts`, `npm run test:ipfs` or `npm run test:e2e`.
 
-The end to end tests start a local chain (anvil), deploy the contract with the real deploy script, build the site against it and drive it in Chromium with a pretend wallet. They need Playwright's Chromium once: `cd site && npx playwright install chromium`. The tests of the Cloudflare response headers also need wrangler, which `npm ci` at the repo root installs. Without it those few tests are skipped on a laptop.
+The end to end tests start a local chain (anvil), deploy the contract with the real deploy script, build the site against it and drive it in Chromium with a pretend wallet. They need Playwright's Chromium once: `cd site && npx playwright install chromium`. The tests of the Cloudflare response headers also need wrangler (its local server only), which `npm ci` at the repo root installs. Without it those few tests are skipped on a laptop.
 
 ## Run it locally in five commands
 
@@ -56,9 +58,10 @@ Without step 4 the site runs in preview mode: everything shows, the coin says Th
 
 | Command | What it does |
 |---|---|
-| `npm run build` | Builds the card files and the site into `site/dist`. Reads `SITE_URL`, `VITE_CHAIN`, `VITE_CONTRACT_ADDRESS` and the optional `VITE_FIFTY_CENT_PRICE_ETH`. |
+| `npm run build` | Builds the card files and the site into `site/dist`. This is Cloudflare Pages' build command. Reads `SITE_URL`, `VITE_CHAIN`, `VITE_CONTRACT_ADDRESS` and the optional `VITE_FIFTY_CENT_PRICE_ETH` and `VITE_OWNER_ADDRESS` (the wallet the owner page expects, default `0x068D...B96d`). |
+| `npm run ipfs:upload`, `ipfs:prepare`, `ipfs:verify` | Put the card files on IPFS and check them. See DEPLOY-ADVANCED.md. |
+| `npm run rehearse` | Runs the launch on a private copy of Base and prints PASS or FAIL. |
 | `npm run abi` | Recompiles the contract and refreshes the ABI the site uses. Run it after any contract change. |
-| `npx wrangler deploy --dry-run` | Checks the Cloudflare settings without publishing. Run `npm ci` at the root first. |
 
 ## Rebuild the card art
 
@@ -80,4 +83,4 @@ The traits, names and numbers in `assets/metadata/` are fixed and are never writ
 
 ## Going live
 
-Follow [contracts/DEPLOY.md](contracts/DEPLOY.md). It covers Cloudflare, the Base Sepolia rehearsal, the mainnet deploy, opening the sale and the first real pull, in order.
+Follow [contracts/DEPLOY.md](contracts/DEPLOY.md). It covers Cloudflare Pages, the card files on IPFS, creating the machine on Base, publishing its source, opening the sale, the first real pull and the withdraw, in order.

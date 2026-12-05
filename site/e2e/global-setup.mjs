@@ -6,7 +6,11 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rpc, send, writeState } from './chain.mjs';
-import { ANVIL_PORT, CHAIN_ID, DEPLOY_PORT, DEPLOY_SITE_URL, LIVE_PORT, LIVE_URL, MAINNET_PORT, PREVIEW_PORT, RPC_URL } from './ports.mjs';
+import { writeIpfsFixture } from '../../scripts/lib/ipfs-fixture.mjs';
+import {
+  ANVIL_PORT, CHAIN_ID, DEPLOY_IPFS_PORT, DEPLOY_PORT, DEPLOY_SITE_URL, FIXTURE_DIR, FIXTURE_IMG_CID, FIXTURE_META_CID, LIVE_PORT, LIVE_URL,
+  MAINNET_PORT, PREVIEW_PORT, RPC_URL,
+} from './ports.mjs';
 import { serve } from './static-server.mjs';
 
 const site = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -14,8 +18,12 @@ const repo = join(site, '..');
 const contracts = join(repo, 'contracts');
 const foundry = (tool) => join(contracts, 'node_modules', '@foundry-rs', tool, 'bin.mjs');
 // The Foundry wrappers pick their tool from this variable if it is set, so never pass one along.
+// The builds never read the real assets/ipfs.json, so the tests do not change once the card files are uploaded.
 const cleanEnv = (extra = {}) => {
-  const env = { ...process.env, VITE_DEPLOY_ALLOW_ANVIL: '', ...extra };
+  const env = {
+    ...process.env, VITE_DEPLOY_ALLOW_ANVIL: '', VITE_OWNER_ADDRESS: '', VITE_REHEARSAL_RPC_URL: '', SPLATZ_ASSETS_DIR: '',
+    SPLATZ_IPFS_FILE: join(site, '.e2e', 'no-ipfs.json'), ...extra,
+  };
   delete env.TARGET_TOOL;
   return env;
 };
@@ -74,14 +82,25 @@ export default async function globalSetup() {
 
     buildSite('.e2e/live', { VITE_CONTRACT_ADDRESS: address });
     buildSite('.e2e/preview', { VITE_CONTRACT_ADDRESS: '' });
-    // Only this build lets the owner page create a machine on anvil (deploy.spec.mjs).
-    buildSite('.e2e/deploy', { VITE_CONTRACT_ADDRESS: '', VITE_SITE_URL: DEPLOY_SITE_URL, VITE_DEPLOY_ALLOW_ANVIL: '1' });
+    // Only this build lets the owner page create a machine on anvil (deploy.spec.mjs). It expects anvil's
+    // owner account to own the machine, the way the real build expects the owner's wallet.
+    buildSite('.e2e/deploy', { VITE_CONTRACT_ADDRESS: '', VITE_SITE_URL: DEPLOY_SITE_URL, VITE_DEPLOY_ALLOW_ANVIL: '1', VITE_OWNER_ADDRESS: owner });
+    // The same, but built after the card files went to IPFS: a complete record of both folders (made up CIDs,
+    // real files) with the matching fingerprint. Only this build may create a machine on Base.
+    const fixture = await writeIpfsFixture({
+      sourceAssets: join(repo, 'assets'), dir: join(site, FIXTURE_DIR), imagesCid: FIXTURE_IMG_CID, metadataCid: FIXTURE_META_CID, siteUrl: DEPLOY_SITE_URL,
+    });
+    buildSite('.e2e/deploy-ipfs', {
+      VITE_CONTRACT_ADDRESS: '', VITE_SITE_URL: DEPLOY_SITE_URL, VITE_DEPLOY_ALLOW_ANVIL: '1', VITE_OWNER_ADDRESS: owner,
+      SPLATZ_ASSETS_DIR: fixture.assetsDir, SPLATZ_IPFS_FILE: fixture.ipfsFile,
+    });
     // Like the finished site on Base mainnet (deploy.spec.mjs checks the owner page offers no panel there).
     buildSite('.e2e/mainnet', { VITE_CHAIN: 'base', VITE_RPC_URL: '', VITE_CONTRACT_ADDRESS: address, VITE_SITE_URL: DEPLOY_SITE_URL });
     servers.push(await serve(join(site, '.e2e', 'live'), LIVE_PORT));
     servers.push(await serve(join(site, '.e2e', 'preview'), PREVIEW_PORT));
     servers.push(await serve(join(site, '.e2e', 'deploy'), DEPLOY_PORT));
     servers.push(await serve(join(site, '.e2e', 'mainnet'), MAINNET_PORT));
+    servers.push(await serve(join(site, '.e2e', 'deploy-ipfs'), DEPLOY_IPFS_PORT));
     console.log(`e2e: SplatzMachine at ${address} on anvil ${RPC_URL} (deploy gas ${deployGas}), site at ${LIVE_URL}`);
   } catch (err) {
     await teardown();

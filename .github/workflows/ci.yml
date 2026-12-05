@@ -47,6 +47,8 @@ jobs:
       - run: git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
       - run: npm ci
       - run: npm run setup
+      # The IPFS scripts against a fake Pinata and fake gateways, and the build check of assets/ipfs.json. No network.
+      - run: npm run test:ipfs
       # The same build Cloudflare runs, in preview mode (no contract address).
       - run: npm run build
         env:

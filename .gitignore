@@ -14,3 +14,4 @@ site/playwright-report/
 .wrangler/
 site/.e2e/
 __pycache__/
+site/.rehearsal/

@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ipfsRecordCheck } from './lib/cardset.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -32,6 +33,28 @@ if (address && chain !== 'anvil' && !/^https:\/\//.test(siteUrl)) {
 
 // The owner page can only create a machine on a local test chain in the e2e test build.
 if (get('VITE_DEPLOY_ALLOW_ANVIL')) problems.push('VITE_DEPLOY_ALLOW_ANVIL is for the automated tests only. Remove it.');
+// The rehearsal on a local copy of Base (npm run rehearse) and the tests only.
+if (get('VITE_REHEARSAL_RPC_URL')) problems.push('VITE_REHEARSAL_RPC_URL is for the rehearsal on a local copy of Base only. Remove it.');
+for (const name of ['SPLATZ_IPFS_FILE', 'SPLATZ_ASSETS_DIR']) {
+  if ((process.env[name] || '').trim()) problems.push(`${name} is for the automated tests and the rehearsal only. Remove it.`);
+}
+
+// The wallet the owner page expects to own the machine. Empty means the default in site/src/create-checks.js.
+const owner = get('VITE_OWNER_ADDRESS');
+if (owner) {
+  // The same rule the owner page uses, typo check included. viem comes from the site's own install.
+  const { expectedOwnerFrom } = await import('../site/src/create-checks.js');
+  if (!expectedOwnerFrom(owner)) problems.push(`VITE_OWNER_ADDRESS is "${owner}". That is not a wallet address, or it has a typo in it.`);
+}
+
+// assets/ipfs.json, when it is there, must describe exactly the card files this build fingerprints: both folders
+// uploaded, every picture and card file the one that was uploaded, every card pointing at the images folder and
+// one fingerprint everywhere. The owner page writes that fingerprint for good, so a mismatch stops the build.
+// --assets-dir <dir> checks another copy of assets/ (the tests use it). It is a command line switch only.
+const assetsArg = process.argv.indexOf('--assets-dir');
+const assetsDir = assetsArg > 0 ? process.argv[assetsArg + 1] : join(root, 'assets');
+const ipfsRecord = ipfsRecordCheck({ assetsDir });
+for (const p of ipfsRecord.problems) problems.push(p);
 
 const fiftyCents = get('VITE_FIFTY_CENT_PRICE_ETH');
 if (fiftyCents && !(/^\d*\.?\d+$/.test(fiftyCents) && Number(fiftyCents) > 0)) {
@@ -42,4 +65,4 @@ if (problems.length) {
   console.error(`Build stopped:\n- ${problems.join('\n- ')}`);
   process.exit(1);
 }
-console.log(`Building Street Splatz. Network: ${chain}. Contract: ${address || 'none (preview mode)'}. Site address: ${siteUrl || 'not set (metadata will point at http://localhost:5173)'}.`);
+console.log(`Building Street Splatz. Network: ${chain}. Contract: ${address || 'none (preview mode)'}. Expected owner: ${owner || 'the default'}. Card files: ${ipfsRecord.exists ? `ipfs://${ipfsRecord.embed.metadataCid}/ (fingerprint ${ipfsRecord.embed.provenance})` : 'not on IPFS yet (assets/ipfs.json missing, the owner page will not create a machine on Base)'}. Site address: ${siteUrl || 'not set (metadata will point at http://localhost:5173)'}.`);

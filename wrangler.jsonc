@@ -1,8 +1,11 @@
-// Cloudflare Workers static assets. There is no Worker script: Cloudflare serves the built site as files.
-// The build step (see contracts/DEPLOY.md) writes the site into site/dist first.
+// Only for wrangler's local server in the tests of the response headers (site/e2e/headers.spec.mjs).
+// The live site is the Cloudflare Pages project street-splatz, which serves site/dist and takes its settings from
+// the Cloudflare dashboard. Pages ignores this file because it has no "pages_build_output_dir": never add one, and
+// never run "wrangler deploy" with it. The name below is deliberately not the Pages project's name, so a stray
+// "wrangler deploy" would make a separate, harmless Worker instead of touching street-splatz.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "street-splatz",
+  "name": "street-splatz-local-headers-test",
   "compatibility_date": "2026-11-01",
   "assets": {
     "directory": "./site/dist",

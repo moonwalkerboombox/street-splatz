@@ -21,7 +21,7 @@ alias cast="node node_modules/@foundry-rs/cast/bin.mjs"
 
 ## Create the machine from the command line
 
-This does the same as the owner page in steps 2 and 3 of DEPLOY.md, with Foundry.
+This does the same as the owner page in step 3 of DEPLOY.md, with Foundry.
 
 **Wallets.** Here a separate deployer wallet pays the fee to create the contract. It can be a throwaway with a few cents of ETH on Base. Only the owner wallet's public address is needed.
 
@@ -37,14 +37,14 @@ Set what the deploy script needs:
 
 ```
 export OWNER_ADDRESS=0xYourOwnerPublicAddress
-export BASE_URI=https://your-final-site-address/meta/
+export BASE_URI=$(node -p "require('../assets/ipfs.json').baseUri")   # ipfs://<metadata folder CID>/
 export PROVENANCE=$(node -p "require('../assets/provenance.json').provenance")
 ```
 
 | Variable | Meaning |
 |---|---|
 | `OWNER_ADDRESS` | Public address of the owner wallet. |
-| `BASE_URI` | The site address plus `/meta/`. It must start with `https://` (or `ipfs://`), end with a slash and have no spaces. The owner page accepts `https://` only, so an `ipfs://` address needs this route. |
+| `BASE_URI` | `ipfs://<metadata folder CID>/` from `assets/ipfs.json` (see IPFS below), or a site address plus `/meta/`. It must start with `https://` or `ipfs://`, end with a slash and have no spaces. The owner page accepts both. |
 | `PROVENANCE` | The fingerprint of all card files, from `assets/provenance.json`. |
 | `PRICE_WEI` | Optional. A whole number of wei, not ETH. The default is `300000000000000`, which is 0.0003 ETH. |
 
@@ -52,7 +52,7 @@ The script stops if the owner is the zero address, the base URI is not a web add
 
 It also stops if `PRICE_WEI` is set to anything other than a whole number of wei between 0.000001 ETH and 0.1 ETH. Typing `0.0003` stops the script. It does not fall back to the default. To leave the price at the default, do not set `PRICE_WEI` at all (`unset PRICE_WEI`). Check the `price (wei)` line the script prints.
 
-Rehearsal on Base Sepolia. Dry run first, nothing is sent, then deploy:
+Optional test on Base Sepolia, a free test network. The launch does not need it. Dry run first, nothing is sent, then deploy:
 
 ```
 forge script script/Deploy.s.sol:Deploy --rpc-url https://sepolia.base.org
@@ -65,7 +65,7 @@ forge script script/Deploy.s.sol:Deploy \
 
 The output prints `SplatzMachine deployed at: 0x...`. Save it and publish the source (below) with `--chain base-sepolia`.
 
-Base mainnet, only after the rehearsal works:
+Base mainnet:
 
 ```
 forge script script/Deploy.s.sol:Deploy \
@@ -83,7 +83,7 @@ cast call $MACHINE "machineState()(uint256,uint256,bool,uint256)" --rpc-url http
 cast call $MACHINE "owner()(address)" --rpc-url https://mainnet.base.org
 ```
 
-Then publish the source and go on with step 4 of DEPLOY.md.
+Then publish the source (step 4 of DEPLOY.md) and go on with step 5.
 
 ## Publish the source code
 
@@ -107,7 +107,7 @@ forge verify-contract $MACHINE src/SplatzMachine.sol:SplatzMachine \
   --chain base --verifier blockscout \
   --verifier-url https://base.blockscout.com/api/ \
   --constructor-args $(cast abi-encode "constructor(address,string,uint256,bytes32)" \
-      0xOwnerAddress "https://your-final-site-address/meta/" 300000000000000 \
+      0xOwnerAddress "ipfs://<metadata folder CID>/" 300000000000000 \
       $(node -p "require('../assets/provenance.json').provenance"))
 ```
 
@@ -122,12 +122,12 @@ cast send $MACHINE "setSaleOpen(bool)" true --rpc-url https://mainnet.base.org -
 cast send $MACHINE "setSaleOpen(bool)" false --rpc-url https://mainnet.base.org --account splatz-owner
 cast send $MACHINE "setPrice(uint256)" 350000000000000 --rpc-url https://mainnet.base.org --account splatz-owner
 cast send $MACHINE "withdraw()" --rpc-url https://mainnet.base.org --account splatz-owner
-cast send $MACHINE "setBaseURI(string)" "https://new-host/meta/" --rpc-url https://mainnet.base.org --account splatz-owner
+cast send $MACHINE "setBaseURI(string)" "ipfs://<new metadata folder CID>/" --rpc-url https://mainnet.base.org --account splatz-owner
 ```
 
-`setBaseURI` is only for moving the card files to a new address. The new value must end with a slash. The contract refuses one that does not.
+`setBaseURI` is only for moving the card files to a new address. It does not change the card fingerprint, which covers the card files as they were when the machine was created. The new value must end with a slash. The contract refuses one that does not.
 
-`setPrice` takes wei and refuses zero. After a price change the site drops the "about 50 cents" note by itself. To bring the note back at the new price, set `VITE_FIFTY_CENT_PRICE_ETH` to the new price in Cloudflare and redeploy the site.
+`setPrice` takes wei and refuses zero. After a price change the site drops the "about 50 cents" note by itself. To bring the note back at the new price, set `VITE_FIFTY_CENT_PRICE_ETH` to the new price in Cloudflare (Pages project, **Settings**, **Variables and Secrets**, **Production**) and retry the latest deployment.
 
 Moving ownership to another wallet takes two steps, so a mistyped address cannot lose the machine:
 
@@ -152,3 +152,41 @@ npm run dev              # then open http://localhost:5173
 ```
 
 `npm run deploy:local` runs the same deploy script as a real launch, opens the sale and tells the site where the contract is. It uses anvil's built in test accounts and no keys.
+
+## Card files on IPFS
+
+The contract's base URI is `ipfs://<metadata folder CID>/`. `tokenURI(n)` is the base URI plus `n.json` (no zero padding) and `contractURI()` is the base URI plus `collection.json`. Each card file's `image` is `ipfs://<images folder CID>/NNN.png`. The site keeps serving its own copies under `/meta/` and `/img/`.
+
+| Command | What it does |
+|---|---|
+| `npm run ipfs:upload -- --dry-run` | No network. Checks `assets/png` holds exactly `001.png` to `100.png` and prints the CID the images folder will get. |
+| `npm run ipfs:upload` | Uploads `assets/png` as one folder, runs `ipfs:prepare` with its CID, then uploads `assets/ipfs-metadata` (`1.json` to `100.json` and `collection.json`). Records both CIDs, sizes and file lists in `assets/ipfs.json`. |
+| `npm run ipfs:prepare -- <images CID>` | No network. Changes only the `image` line of each `assets/metadata/NNN.json` (checked line by line), writes `assets/ipfs-metadata`, recomputes `assets/provenance.json` and runs `build-assets`. The upload runs it for you. |
+| `npm run ipfs:verify` | Fetches all 201 files from two public gateways each and compares sha256 with the files here. Prints PASS or FAIL. |
+| `npm run test:ipfs` | Tests the three scripts against a fake Pinata and fake gateways on this computer. |
+
+The upload uses Pinata's folder endpoint, `POST https://api.pinata.cloud/pinning/pinFileToIPFS`, with one `file` field per file named `<folder>/<file>` and `pinataOptions` `{"cidVersion":1}`. It sends no `Authorization` header: in the assistant's environment the network proxy adds the Pinata key for `api.pinata.cloud`. Anywhere else, the script would need a key added.
+
+**The Pinata key needs two permissions:** `pinFileToIPFS` (Pinning, to upload) and `pinList` (Data, the read-only check before each upload). A key without `pinList` stops the upload before anything is sent, with a message saying so. An admin key has both.
+
+It is safe to run again. A folder recorded as uploaded in `assets/ipfs.json` is never sent again, and it refuses if the files changed since. A run that stopped mid upload first asks Pinata (`GET /data/pinList`) whether the folder arrived. Each folder's CID is worked out locally first with two chunking settings (kubo's 256 KiB raw leaf default, and the newer 1 MiB profile). Pinata does not publish its settings, so the upload records which one matched. If neither matches, it stops before the card files and asks for `npm run ipfs:verify -- images`. If Pinata ever answers with something that is not a CIDv1 folder (`bafy...`), the answer is recorded in `assets/ipfs.json` as `unconfirmed` and the script refuses to send that folder again, even with `--retry-unconfirmed`: a person looks in Pinata's Files list and decides.
+
+`npm run ipfs:prepare` checks all 100 card files (and that `assets/metadata` holds nothing else) before it writes any of them, so a refusal leaves the repo as it was.
+
+**The build ties the fingerprint to the upload.** Whenever `assets/ipfs.json` exists, `npm run build` (the Cloudflare build) stops unless both folders are `uploaded`, every picture and card file here has the sha256 recorded at upload, every card points at `ipfs://<images CID>/NNN.png`, `assets/ipfs-metadata/collection.json` is the uploaded one, and `assets/ipfs.json`, `assets/provenance.json` and a fresh computation give one fingerprint. The owner page gets the folder CIDs, that fingerprint and the sha256 of `1.json`, `collection.json` and `001.png`. On Base it will not create a machine unless the build has that record, the fingerprint it sends is the recorded one and the card files address is exactly `ipfs://<metadata CID>/`; and on any network a gateway that serves other bytes than the uploaded ones stops it. Fewer than two gateways answering is a warning to tick; none answering for `1.json` or `collection.json` stops it on Base.
+
+After the upload, commit `assets/metadata`, `assets/ipfs-metadata`, `assets/ipfs.json` and `assets/provenance.json` and push to the production branch. The owner page then fills the card files address with the IPFS folder.
+
+## Rehearsal on a copy of Base
+
+```
+npm run rehearse
+```
+
+This starts anvil forking Base mainnet (chain ID 8453), builds the site as the launch build would be (`VITE_CHAIN=base`, `SITE_URL=https://street-splatz.pages.dev`) but pointed at the fork with `VITE_REHEARSAL_RPC_URL`, a setting the real build refuses. It lets the fork act as the owner wallet, then drives the real pages in Chromium with the test wallet: creates the machine on the owner page and requires a review with nothing to tick, checks the done screen (Publish first, the compiler string, the constructor arguments against the creation transaction, the source file, and Show the done screen again after a reload), opens the sale, pulls three cards as a buyer, checks the counter, The Peel, `tokenURI` and `contractURI`, fetches those files and the pictures through two gateways and compares sha256, withdraws, checks the owner got exactly 3 x 0.0003 ETH, closes the sale and checks a pull is refused. It prints PASS or FAIL. No real money moves.
+
+The card files come two ways. Before `assets/ipfs.json` exists it is a **simulated** upload: the real CIDs are worked out locally, the card files are pointed at the pictures folder and the new fingerprint is computed in `site/.rehearsal/ipfs-assets`, and local gateways serve those exact files. Nothing in `assets/` changes. Once `assets/ipfs.json` exists it uses the **real** upload and the real public gateways (fetched by Node through the proxy and handed to the page with the gateways' own CORS headers).
+
+Not covered: the Coinbase Wallet extension itself (a test wallet stands in), Blockscout's form, and real fees. The fork's gas price is not Base's, so the rehearsal also prints an estimate at the fork block's real base fee (it leaves out Base's small L1 data fee).
+
+The owner page can also create a machine on Base Sepolia. It is listed there as optional.

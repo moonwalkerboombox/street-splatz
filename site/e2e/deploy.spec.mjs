@@ -7,7 +7,9 @@ import { encodeFunctionData, getAddress, numberToHex, parseEther, zeroAddress } 
 import { abi } from '../src/abi.js';
 import { client, rpc } from './chain.mjs';
 import { addWallet, expect, setWallet, test, wallet } from './fixtures.mjs';
-import { DEPLOY_SITE_URL, DEPLOY_URL, LIVE_URL, MAINNET_URL, PREVIEW_URL, RPC_URL } from './ports.mjs';
+import {
+  DEPLOY_IPFS_URL, DEPLOY_SITE_URL, DEPLOY_URL, FIXTURE_DIR, FIXTURE_IMG_CID, FIXTURE_META_CID, LIVE_URL, MAINNET_URL, PREVIEW_URL, RPC_URL,
+} from './ports.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PROVENANCE = JSON.parse(readFileSync(join(here, '..', '..', 'assets', 'provenance.json'), 'utf8')).provenance;
@@ -32,13 +34,72 @@ async function offline(page) {
   });
   await page.route(/^https:\/\/(sepolia|mainnet)\.base\.org\//, (route) => route.abort());
   await page.route(/^https:\/\/[^/]*\.invalid\//, (route) => route.abort());
+  // The public IPFS gateways too. A test that needs them serves the files itself (ipfsGateways below).
+  await page.route(GATEWAY_ROUTE, (route) => route.abort());
+}
+const GATEWAY_ROUTE = /^https:\/\/(ipfs\.io|dweb\.link|gateway\.pinata\.cloud)\/ipfs\//;
+const EXPECTED_DEFAULT = '0x068DD4e44b30A123104bc80402011c655c90B96d';
+const NOT_EXPECTED = 'is not the owner wallet this site expects';
+// Two real IPFS folder CIDs (dag-pb, sha2-256), one for the card files and one for the pictures.
+const META_CID = FIXTURE_META_CID;
+const IMG_CID = FIXTURE_IMG_CID;
+// The IPFS record the deploy-ipfs build was made with (global-setup.mjs), and its files.
+const FIXTURE = join(here, '..', FIXTURE_DIR);
+const fixtureRecord = () => JSON.parse(readFileSync(join(FIXTURE, 'ipfs.json'), 'utf8'));
+const GATEWAYS = ['ipfs.io', 'dweb.link', 'gateway.pinata.cloud'];
+const BLOCKED = 'This machine cannot be created from this page yet.';
+
+// Serves the stand-in IPFS folders of the deploy-ipfs build byte for byte, like real gateways would.
+// up: which gateways answer. corrupt: [host, name] pairs that serve other bytes for that file.
+async function fixtureGateways(page, { up = GATEWAYS, corrupt = [] } = {}) {
+  const seen = [];
+  await page.route(GATEWAY_ROUTE, (route) => {
+    const url = new URL(route.request().url());
+    seen.push(`${url.host}${url.pathname}`);
+    if (!up.includes(url.host)) return route.fulfill({ status: 504, body: 'gateway timeout' });
+    const [, , cid, name] = url.pathname.split('/');
+    const headers = { 'access-control-allow-origin': '*' };
+    const folder = cid === META_CID ? 'ipfs-metadata' : cid === IMG_CID ? 'png' : null;
+    let body;
+    try { body = folder && readFileSync(join(FIXTURE, folder, name)); } catch { body = null; }
+    if (!body) return route.fulfill({ status: 404, headers, body: 'not found' });
+    if (corrupt.some(([host, file]) => host === url.host && file === name)) body = Buffer.concat([body, Buffer.from(' ')]);
+    return route.fulfill({ status: 200, headers, contentType: name.endsWith('.png') ? 'image/png' : 'application/json', body });
+  });
+  return seen;
+}
+
+// Serves the card files from this repo as if they were on IPFS. up: which gateways answer.
+// image: what card 1's image line says. Every request is counted per gateway.
+async function ipfsGateways(page, { up = ['ipfs.io', 'dweb.link', 'gateway.pinata.cloud'], image = `ipfs://${IMG_CID}/001.png` } = {}) {
+  const seen = [];
+  await page.route(GATEWAY_ROUTE, (route) => {
+    const url = new URL(route.request().url());
+    seen.push(`${url.host}${url.pathname}`);
+    if (!up.includes(url.host)) return route.fulfill({ status: 504, body: 'gateway timeout' });
+    const [, , cid, name] = url.pathname.split('/');
+    const headers = { 'access-control-allow-origin': '*' };
+    if (cid === META_CID && name === '1.json') {
+      const card = JSON.parse(readFileSync(join(here, '..', 'public', 'meta', '1.json'), 'utf8'));
+      return route.fulfill({ status: 200, contentType: 'application/json', headers, body: JSON.stringify({ ...card, image }) });
+    }
+    if (cid === META_CID && name === 'collection.json') {
+      const coll = JSON.parse(readFileSync(join(here, '..', 'public', 'meta', 'collection.json'), 'utf8'));
+      return route.fulfill({ status: 200, contentType: 'application/json', headers, body: JSON.stringify({ ...coll, image: `ipfs://${IMG_CID}/016.png` }) });
+    }
+    if (cid === IMG_CID && name === '001.png') {
+      return route.fulfill({ status: 200, contentType: 'image/png', headers, body: readFileSync(join(here, '..', 'public', 'img', '001.png')) });
+    }
+    return route.fulfill({ status: 404, headers, body: 'not found' });
+  });
+  return seen;
 }
 const nonce = async (address) => Number(await rpc('eth_getTransactionCount', [address, 'latest']));
 
-async function openPanel(page, account, options) {
+async function openPanel(page, account, options, url = DEPLOY_URL) {
   if (account) await addWallet(page, account, options);
   await offline(page);
-  await page.goto(`${DEPLOY_URL}/admin`);
+  await page.goto(`${url}/admin`);
   await expect($(page, 'adCreate')).toBeVisible();
 }
 async function connect(page, account) {
@@ -60,11 +121,16 @@ test('k. the panel creates a machine on anvil that matches what it showed', asyn
   await expect($(page, 'cwPrice')).toHaveValue('0.0003');
   await expect($(page, 'cwProv')).toHaveText(PROVENANCE);
   await expect(page.locator('#cwNets input')).toHaveCount(3);
+  // The owner starts as the wallet this build expects (anvil's owner account here).
+  await expect($(page, 'cwOwner')).toHaveValue(getAddress(who.owner));
 
   await pickNetwork(page, 'Anvil');
   await connect(page, who.deployer);
-  // The owner starts as the connected wallet and can be changed. Lower case comes back checksummed.
-  await expect($(page, 'cwOwner')).toHaveValue(getAddress(who.deployer));
+  // Connecting another wallet does not change the owner, and the page says at once that it is not the expected one.
+  await expect($(page, 'cwOwner')).toHaveValue(getAddress(who.owner));
+  await expect($(page, 'cwNotOwner')).toBeVisible();
+  await expect($(page, 'cwNotOwner')).toContainText(getAddress(who.owner));
+  // The owner can be changed. Lower case comes back checksummed.
   await fill(page, { owner: who.owner.toLowerCase(), price: '0.00025' });
   await page.screenshot({ path: join(SHOTS, 'deploy-panel.png'), fullPage: true });
   await $(page, 'cwCheck').click();
@@ -79,9 +145,19 @@ test('k. the panel creates a machine on anvil that matches what it showed', asyn
   await expect(summary(page, 'Card fingerprint')).toContainText(PROVENANCE);
   await expect(summary(page, 'Sale')).toContainText('Starts closed');
   await expect($(page, 'cwMainnet')).toBeHidden();
+  // Sent from a wallet that is not the expected owner: one owner warning, in its own box, and the owner address
+  // typed back before anything goes out. No tick box can stand in for it.
+  await expect($(page, 'cwOwnerWarnList').locator('li')).toHaveCount(1);
+  await expect($(page, 'cwOwnerWarnList')).toContainText(`The connected wallet ${getAddress(who.deployer)} ${NOT_EXPECTED}`);
+  await expect($(page, 'cwWarnBox')).toBeHidden();
+  await expect($(page, 'cwBlockBox')).toBeHidden();
+  await expect($(page, 'cwSend')).toBeDisabled();
+  await $(page, 'cwRetype').fill('0000');
+  await expect($(page, 'cwSend')).toBeDisabled();
   expect(await prompts(page)).toEqual([]);
   await page.screenshot({ path: join(SHOTS, 'deploy-review.png'), fullPage: true });
 
+  await $(page, 'cwRetype').fill(getAddress(who.owner).slice(-4));
   await $(page, 'cwSend').click();
   await expect($(page, 'cwDone')).toBeVisible({ timeout: 30_000 });
   const address = getAddress(await $(page, 'cwAddress').innerText());
@@ -134,7 +210,26 @@ test('k. the panel creates a machine on anvil that matches what it showed', asyn
   await $(page, 'cwCheck').click();
   await expect($(page, 'cwSend')).toBeDisabled();
   await $(page, 'cwAnother').check();
+  // Still the wrong wallet, so the owner address must be typed back again.
+  await expect($(page, 'cwSend')).toBeDisabled();
+  await $(page, 'cwRetype').fill(getAddress(who.owner).slice(-4));
   await expect($(page, 'cwSend')).toBeEnabled();
+  expect((await wallet(page)).sent).toHaveLength(0);
+
+  // After a reload the done screen can be shown again, read back from the chain, with nothing sent.
+  await page.reload();
+  await pickNetwork(page, 'Anvil');
+  await expect($(page, 'cwShowDone')).toBeVisible();
+  await $(page, 'cwShowDone').click();
+  // The sale was opened and a card pulled since, so those lines show what they are now; what can never change must match.
+  await expect($(page, 'cwDone')).toContainText('This page read the machine back again.', { timeout: 30_000 });
+  await expect($(page, 'cwChecks').locator('div[data-ok="true"]')).toHaveCount(3);
+  await expect($(page, 'cwChecks').locator('div[data-ok="false"]')).toHaveCount(0);
+  await expect($(page, 'cwChecks').locator('div[data-ok="now"]')).toHaveCount(4);
+  await expect($(page, 'cwChecks')).toContainText('Contract code');
+  await expect($(page, 'cwChecks').locator('div[data-ok="now"]').filter({ hasText: 'Cards left' })).toContainText('99');
+  await expect(page.locator('[data-var="VITE_CONTRACT_ADDRESS"]')).toHaveText(address);
+  await expect($(page, 'cwKeepOpen')).toContainText('Keep this tab open');
   expect((await wallet(page)).sent).toHaveLength(0);
 });
 
@@ -156,8 +251,20 @@ test('k. every check refuses bad input before the wallet is asked anything', asy
     [{ owner: '0x4200000000000000000000000000000000000006' }, 'special address that nobody controls'],
     [{ owner: '0xdEAD000000000000000042069420694206942069' }, 'special address that nobody controls'],
     [{ baseUri: '' }, 'Enter the card files address.'],
-    [{ baseUri: 'http://splatz.example/meta/' }, 'must start with https://'],
-    [{ baseUri: 'ipfs://bafy/meta/' }, 'must start with https://'],
+    [{ baseUri: 'http://splatz.example/meta/' }, 'must start with https:// or ipfs://'],
+    [{ baseUri: 'IPFS://' + META_CID + '/' }, 'must start with https:// or ipfs://'],
+    [{ baseUri: 'ipfs://bafy/meta/' }, 'nothing after it'],
+    [{ baseUri: 'ipfs://bafy/' }, 'does not have a valid IPFS folder CID'],
+    [{ baseUri: `ipfs://${META_CID}` }, 'must end with a slash'],
+    [{ baseUri: `ipfs://${META_CID}/meta/` }, 'nothing after it'],
+    [{ baseUri: `ipfs://${META_CID}//` }, 'nothing after it'],
+    [{ baseUri: 'ipfs:///' }, 'needs the folder CID'],
+    [{ baseUri: `ipfs://${META_CID.toUpperCase()}/` }, 'does not have a valid IPFS folder CID'],
+    [{ baseUri: `ipfs://${META_CID.slice(0, -1)}/` }, 'does not have a valid IPFS folder CID'],
+    [{ baseUri: 'ipfs://bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy/' }, 'does not have a valid IPFS folder CID'],
+    [{ baseUri: 'ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbd0/' }, 'does not have a valid IPFS folder CID'],
+    [{ baseUri: `ipfs://${META_CID}/?x=/` }, 'nothing after it'],
+    [{ baseUri: `ipfs://user@${META_CID}/` }, 'nothing after it'],
     [{ baseUri: 'https://splatz.example/meta' }, 'must end with a slash'],
     [{ baseUri: 'https://splatz.example/my meta/' }, 'a space or an odd character'],
     [{ baseUri: 'https://localhost:5173/meta/' }, 'localhost'],
@@ -253,11 +360,18 @@ test('k. a refused network switch sends nothing', async ({ page, who }) => {
 });
 
 test('k. Base needs an extra confirm, and a wallet that cannot reach Base sends nothing', async ({ page, who }) => {
-  await openPanel(page, who.owner);
+  // The build made after the card files went to IPFS, with the gateways serving exactly the uploaded files.
+  await openPanel(page, who.owner, {}, DEPLOY_IPFS_URL);
+  await fixtureGateways(page);
   await pickNetwork(page, 'Base, the real launch');
   await connect(page, who.owner);
+  await expect($(page, 'cwBase')).toHaveValue(`ipfs://${META_CID}/`);
   await $(page, 'cwCheck').click();
-  await expect(summary(page, 'Network')).toHaveText('Base, the real launch');
+  await expect(summary(page, 'Network')).toHaveText('Base, the real launch (recommended)');
+  // The expected owner, sending from its own wallet, the uploaded card files: nothing to warn about.
+  await expect($(page, 'cwWarnBox')).toBeHidden();
+  await expect($(page, 'cwOwnerBox')).toBeHidden();
+  await expect($(page, 'cwBlockBox')).toBeHidden();
   await expect($(page, 'cwMainnet')).toBeVisible();
   await expect($(page, 'cwMainnet')).toContainText('This is real money and cannot be undone.');
   await expect($(page, 'cwSend')).toBeDisabled();
@@ -282,6 +396,8 @@ test('k. a wallet with no ETH, or too little, is told so and nothing is created'
   await pickNetwork(page, 'Anvil');
   await connect(page, who.stranger);
   await $(page, 'cwCheck').click();
+  await expect($(page, 'cwOwnerWarnList')).toContainText(NOT_EXPECTED);
+  await $(page, 'cwRetype').fill(getAddress(who.owner).slice(-4));
   await $(page, 'cwSend').click();
   await expect($(page, 'cwStatus')).toContainText('This wallet does not have enough ETH on Anvil to pay the network fee. Nothing was sent.');
   expect((await wallet(page)).requests).not.toContain('eth_sendTransaction');
@@ -315,7 +431,10 @@ test('k. the panel is hidden on a build that already has a machine', async ({ pa
   // The owner can still ask for it, and a real build never offers the test chain.
   await $(page, 'adCreateShow').click();
   await expect($(page, 'adCreate')).toBeVisible();
-  await expect(page.locator('#cwNets label')).toHaveText(['Base Sepolia, the free rehearsal', 'Base, the real launch']);
+  await expect(page.locator('#cwNets label')).toHaveText(['Base, the real launch (recommended)', 'Base Sepolia, an optional free test']);
+  await expect(page.locator('#cwNets input:checked')).toHaveValue('base');
+  // A build with no VITE_OWNER_ADDRESS expects the owner's wallet.
+  await expect($(page, 'cwOwner')).toHaveValue(EXPECTED_DEFAULT);
   // The owner controls stay, since this site has a machine.
   await expect(page.locator('#adLive')).toBeVisible();
   expect(problems).toEqual([]);
@@ -332,13 +451,16 @@ test('k. a preview build shows the panel, without the test chain', async ({ page
   await expect($(page, 'cwSiteWarn')).toContainText('add SITE_URL in Cloudflare');
   await expect($(page, 'adCreate')).toBeVisible();
   await expect($(page, 'adCreateShow')).toBeHidden();
-  await expect(page.locator('#cwNets label')).toHaveText(['Base Sepolia, the free rehearsal', 'Base, the real launch']);
+  await expect(page.locator('#cwNets label')).toHaveText(['Base, the real launch (recommended)', 'Base Sepolia, an optional free test']);
+  // Base is picked from the start. Base Sepolia is there, but optional.
+  await expect(page.locator('#cwNets input:checked')).toHaveValue('base');
   await expect(page.locator('#cwNets input').first()).toBeChecked();
+  await expect($(page, 'cwOwner')).toHaveValue(EXPECTED_DEFAULT);
   // The card files address built from it is refused too.
   await expect($(page, 'cwBase')).toHaveValue(`${LIVE_URL}/meta/`);
   await $(page, 'cwOwner').fill('0x70997970C51812dc3A010C7d01b50e0d17dc79C8');
   await $(page, 'cwCheck').click();
-  await expect($(page, 'cwErrors')).toContainText('must start with https://');
+  await expect($(page, 'cwErrors')).toContainText('must start with https:// or ipfs://');
 });
 
 test('k. a site on Base mainnet never offers the panel', async ({ page }) => {
@@ -457,13 +579,15 @@ test('k. a wallet that changes network during the prompt is told so, and nothing
 });
 
 test('k. an owner that is a contract, or the wrong card files, need a tick before sending', async ({ page, who, chain }) => {
-  await openPanel(page, who.deployer);
+  await openPanel(page, who.owner);
   await pickNetwork(page, 'Anvil');
-  await connect(page, who.deployer);
+  await connect(page, who.owner);
   // The machine from the deploy script is a contract, not a wallet.
   await fill(page, { owner: chain.address, baseUri: 'https://cards.invalid/files/' });
   await $(page, 'cwCheck').click();
   await expect($(page, 'cwWarnBox')).toContainText('The owner address is a contract on Anvil');
+  await expect($(page, 'cwOwnerWarnList')).toContainText(`The owner ${chain.address} ${NOT_EXPECTED}`);
+  await expect($(page, 'cwWarnBox')).not.toContainText(NOT_EXPECTED);
   await expect($(page, 'cwWarnBox')).toContainText('ends in /files/ and not in /meta/');
   await expect($(page, 'cwWarnBox')).toContainText('but this site was built for https://splatz.example');
   await expect($(page, 'cwWarnBox')).toContainText('could not open the card files');
@@ -472,11 +596,14 @@ test('k. an owner that is a contract, or the wrong card files, need a tick befor
   await page.waitForTimeout(300);
   expect(await prompts(page)).toEqual([]);
   await $(page, 'cwWarnOk').check();
+  // The tick does not cover the owner: its address must be typed back too.
+  await expect($(page, 'cwSend')).toBeDisabled();
+  await $(page, 'cwRetype').fill(chain.address.slice(-4));
   await expect($(page, 'cwSend')).toBeEnabled();
 
-  // Card files that load, on this site, with the owner's own wallet: no warnings at all.
+  // Card files that load, on this site, with the expected owner's own wallet: no warnings at all.
   await $(page, 'cwEdit').click();
-  await fill(page, { owner: getAddress(who.deployer), baseUri: BASE_URI });
+  await fill(page, { owner: getAddress(who.owner), baseUri: BASE_URI });
   await $(page, 'cwCheck').click();
   await expect($(page, 'cwReview')).toBeVisible();
   await expect($(page, 'cwWarnBox')).toBeHidden();
@@ -485,7 +612,8 @@ test('k. an owner that is a contract, or the wrong card files, need a tick befor
 });
 
 test('k. on Base, an owner other than the connected wallet must be typed back', async ({ page, who }) => {
-  await openPanel(page, who.deployer);
+  await openPanel(page, who.deployer, {}, DEPLOY_IPFS_URL);
+  await fixtureGateways(page);
   await pickNetwork(page, 'Base, the real launch');
   await connect(page, who.deployer);
   await fill(page, { owner: getAddress(who.owner) });
@@ -493,6 +621,8 @@ test('k. on Base, an owner other than the connected wallet must be typed back', 
   await expect($(page, 'cwRetypeBox')).toBeVisible();
   // This test cannot reach Base, so the owner check could not run and says so.
   await expect($(page, 'cwWarnBox')).toContainText('could not check the owner address on Base');
+  await expect($(page, 'cwOwnerWarnList')).toContainText(`The connected wallet ${getAddress(who.deployer)} ${NOT_EXPECTED}`);
+  await expect($(page, 'cwBlockBox')).toBeHidden();
   await $(page, 'cwWarnOk').check();
   await $(page, 'cwMainnetOk').check();
   await expect($(page, 'cwSend')).toBeDisabled();
@@ -500,5 +630,210 @@ test('k. on Base, an owner other than the connected wallet must be typed back', 
   await expect($(page, 'cwSend')).toBeDisabled();
   await $(page, 'cwRetype').fill(getAddress(who.owner).slice(-4).toLowerCase());
   await expect($(page, 'cwSend')).toBeEnabled();
+  expect(await prompts(page)).toEqual([]);
+});
+
+test('k. Base is the network picked from the start, and Base Sepolia is optional', async ({ page, who }) => {
+  await openPanel(page, who.owner);
+  await expect(page.locator('#cwNets input:checked')).toHaveValue('base');
+  await expect(page.locator('#cwNets label').first()).toHaveText('Base, the real launch (recommended)');
+  await expect(page.locator('#cwNets label').nth(1)).toHaveText('Base Sepolia, an optional free test');
+  await expect(page.locator('#cwNetSet')).toContainText('Base Sepolia is an optional free test network.');
+  await connect(page, who.owner);
+  await $(page, 'cwCheck').click();
+  await expect(summary(page, 'Network')).toHaveText('Base, the real launch (recommended)');
+  await expect($(page, 'cwMainnet')).toBeVisible();
+  // This build has no IPFS record of the card files, so nothing can be created on Base, whatever is ticked.
+  await expect($(page, 'cwBlockBox')).toContainText(BLOCKED);
+  await expect($(page, 'cwBlockBox')).toContainText('built before the card files were put on IPFS');
+  await $(page, 'cwMainnetOk').check();
+  await expect($(page, 'cwSend')).toBeDisabled();
+  await $(page, 'cwSend').dispatchEvent('click');
+  await page.waitForTimeout(300);
+  expect(await prompts(page)).toEqual([]);
+});
+
+test('k. the expected owner: the field starts with it, and another wallet or owner is warned about before anything is sent', async ({ page, who }) => {
+  await openPanel(page, who.deployer);
+  await expect($(page, 'cwOwner')).toHaveValue(getAddress(who.owner));
+  await expect($(page, 'cwNotOwner')).toBeHidden();
+  await pickNetwork(page, 'Anvil');
+  // An emptied owner field gets the expected owner back on connect, never the connected (other) wallet.
+  await $(page, 'cwOwner').fill('');
+  await connect(page, who.deployer);
+  await expect($(page, 'cwOwner')).toHaveValue(getAddress(who.owner));
+  await expect($(page, 'cwNotOwner')).toBeVisible();
+  await expect($(page, 'cwNotOwner')).toContainText(`This is not the owner wallet this site expects (${getAddress(who.owner)})`);
+  // Owner changed to the connected wallet: both the wallet and the owner are not the expected one.
+  await fill(page, { owner: getAddress(who.deployer) });
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwOwnerWarnList').locator('li')).toHaveCount(2);
+  await expect($(page, 'cwOwnerWarnList')).toContainText(`The connected wallet ${getAddress(who.deployer)} ${NOT_EXPECTED}`);
+  await expect($(page, 'cwOwnerWarnList')).toContainText(`The owner ${getAddress(who.deployer)} ${NOT_EXPECTED}`);
+  await expect($(page, 'cwWarnBox')).toBeHidden();
+  await expect($(page, 'cwSend')).toBeDisabled();
+  await $(page, 'cwSend').dispatchEvent('click');
+  await page.waitForTimeout(300);
+  expect(await prompts(page)).toEqual([]);
+  expect((await wallet(page)).sent).toHaveLength(0);
+
+  // The expected wallet connects: the note goes away and so do the warnings.
+  await setWallet(page, { account: who.owner });
+  await page.evaluate((a) => window.__mockWallet.emit('accountsChanged', [a]), who.owner);
+  await expect($(page, 'cwAccount')).toHaveText(`Connected: ${getAddress(who.owner)}`);
+  await expect($(page, 'cwNotOwner')).toBeHidden();
+  await expect($(page, 'cwForm')).toBeVisible();
+  await fill(page, { owner: getAddress(who.owner) });
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwReview')).toBeVisible();
+  await expect($(page, 'cwWarnBox')).toBeHidden();
+  await expect($(page, 'cwOwnerBox')).toBeHidden();
+  await expect($(page, 'cwSend')).toBeEnabled();
+});
+
+test('k. an ipfs card files address is checked through the gateways, and the machine points at it', async ({ page, problems, who }) => {
+  // The build with the IPFS record: the address starts as the uploaded folder and every copy is compared byte for byte.
+  await openPanel(page, who.owner, {}, DEPLOY_IPFS_URL);
+  const seen = await fixtureGateways(page);
+  const { provenance } = fixtureRecord();
+  await expect($(page, 'cwProv')).toHaveText(provenance);
+  await pickNetwork(page, 'Anvil');
+  await connect(page, who.owner);
+  const base = `ipfs://${META_CID}/`;
+  await expect($(page, 'cwBase')).toHaveValue(base);
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwReview')).toBeVisible();
+  await expect(summary(page, 'Card files address')).toContainText(`${base}1.json`);
+  // Everything loads through all three gateways as the uploaded bytes and card 1's picture is on IPFS: no warnings.
+  await expect($(page, 'cwWarnBox')).toBeHidden();
+  await expect($(page, 'cwBlockBox')).toBeHidden();
+  for (const host of ['ipfs.io', 'dweb.link', 'gateway.pinata.cloud']) {
+    for (const path of [`${META_CID}/collection.json`, `${META_CID}/1.json`, `${IMG_CID}/001.png`]) expect(seen, `${host} ${path}`).toContain(`${host}/ipfs/${path}`);
+  }
+  await $(page, 'cwSend').click();
+  await expect($(page, 'cwDone')).toContainText('Everything matches what you saw before sending.', { timeout: 30_000 });
+  const address = getAddress(await $(page, 'cwAddress').innerText());
+  expect(await readAt(address, 'contractURI')).toBe(`${base}collection.json`);
+  // The fingerprint on chain is the one recorded for the uploaded card files.
+  expect(await readAt(address, 'PROVENANCE')).toBe(provenance);
+  await expect($(page, 'cwChecks')).toContainText(base);
+  expect(problems).toEqual([]);
+});
+
+test('k. ipfs card files that open on one gateway only, or a picture that is not on IPFS, need a tick', async ({ page, who }) => {
+  await openPanel(page, who.owner);
+  await ipfsGateways(page, { up: ['gateway.pinata.cloud'] });
+  await pickNetwork(page, 'Anvil');
+  await connect(page, who.owner);
+  await fill(page, { baseUri: `ipfs://${META_CID}/` });
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwWarnBox')).toContainText(`could open ipfs://${META_CID}/collection.json through 1 and ipfs://${META_CID}/1.json through 1 of 3 public IPFS gateways`);
+  await expect($(page, 'cwWarnBox')).toContainText("Card 1's picture");
+  await expect($(page, 'cwWarnBox')).toContainText('opened through 1 of 3');
+  await expect($(page, 'cwSend')).toBeDisabled();
+  await $(page, 'cwSend').dispatchEvent('click');
+  await page.waitForTimeout(300);
+  expect(await prompts(page)).toEqual([]);
+  await $(page, 'cwWarnOk').check();
+  await expect($(page, 'cwSend')).toBeEnabled();
+
+  // All gateways up, but card 1's picture is a web address, not IPFS.
+  await $(page, 'cwEdit').click();
+  await page.unroute(GATEWAY_ROUTE);
+  await ipfsGateways(page, { image: 'https://splatz.example/img/001.png' });
+  await $(page, 'cwCheck').click();
+  // This build has no IPFS record, which is a warning of its own, and the picture is the other one.
+  await expect($(page, 'cwWarnList').locator('li')).toHaveCount(2);
+  await expect($(page, 'cwWarnBox')).toContainText('built without the IPFS record of the card files');
+  await expect($(page, 'cwWarnBox')).toContainText("Card 1's picture is https://splatz.example/img/001.png, not an ipfs:// link");
+  await expect($(page, 'cwSend')).toBeDisabled();
+  expect(await prompts(page)).toEqual([]);
+});
+
+test('k. an ipfs address on a build with no IPFS record is a warning on a test network, and refused on Base', async ({ page, who }) => {
+  await openPanel(page, who.owner);
+  await ipfsGateways(page);
+  await pickNetwork(page, 'Anvil');
+  await connect(page, who.owner);
+  await fill(page, { baseUri: `ipfs://${META_CID}/` });
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwWarnList').locator('li')).toHaveCount(1);
+  await expect($(page, 'cwWarnBox')).toContainText(`built without the IPFS record of the card files (assets/ipfs.json), so this page cannot tell whether ipfs://${META_CID}/ holds`);
+  await expect($(page, 'cwSend')).toBeDisabled();
+
+  await $(page, 'cwEdit').click();
+  await pickNetwork(page, 'Base, the real launch');
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwBlockBox')).toContainText('built before the card files were put on IPFS');
+  await $(page, 'cwMainnetOk').check();
+  await expect($(page, 'cwSend')).toBeDisabled();
+  expect(await prompts(page)).toEqual([]);
+});
+
+test('k. a gateway serving other bytes than the uploaded files stops everything, on Base and on a test network', async ({ page, who }) => {
+  await openPanel(page, who.owner, {}, DEPLOY_IPFS_URL);
+  // Two gateways serve the uploaded 1.json; one serves something else. Two good copies are not enough to go on.
+  await fixtureGateways(page, { corrupt: [['dweb.link', '1.json']] });
+  await connect(page, who.owner);
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwBlockBox')).toContainText('that is not the file that was uploaded (its sha256 is different)');
+  await $(page, 'cwMainnetOk').check();
+  await expect($(page, 'cwSend')).toBeDisabled();
+
+  await $(page, 'cwEdit').click();
+  await page.unroute(GATEWAY_ROUTE);
+  await fixtureGateways(page, { corrupt: [['ipfs.io', '001.png']] });
+  await pickNetwork(page, 'Anvil');
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwBlockBox')).toContainText('a card 1 picture');
+  await expect($(page, 'cwBlockBox')).toContainText('not the picture that was uploaded');
+  await expect($(page, 'cwWarnBox')).toBeHidden();
+  await expect($(page, 'cwSend')).toBeDisabled();
+  await $(page, 'cwSend').dispatchEvent('click');
+  await page.waitForTimeout(300);
+  expect(await prompts(page)).toEqual([]);
+});
+
+test('k. on Base, card files that open on no gateway stop it, and busy gateways only need a tick', async ({ page, who }) => {
+  test.setTimeout(60_000);
+  await openPanel(page, who.owner, {}, DEPLOY_IPFS_URL);
+  await fixtureGateways(page, { up: [] });
+  await connect(page, who.owner);
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwBlockBox')).toContainText(`could open ipfs://${META_CID}/collection.json through 0 and ipfs://${META_CID}/1.json through 0 of 3`);
+  await expect($(page, 'cwBlockBox')).toContainText('wait a few minutes');
+  await $(page, 'cwMainnetOk').check();
+  await expect($(page, 'cwSend')).toBeDisabled();
+
+  // One gateway answers with the uploaded files: a warning to tick, not a block.
+  await $(page, 'cwEdit').click();
+  await page.unroute(GATEWAY_ROUTE);
+  await fixtureGateways(page, { up: ['gateway.pinata.cloud'] });
+  await $(page, 'cwCheck').click();
+  await expect($(page, 'cwWarnBox')).toContainText('through 1 and');
+  await expect($(page, 'cwWarnBox')).toContainText("Card 1's picture");
+  await expect($(page, 'cwBlockBox')).toBeHidden();
+  await $(page, 'cwMainnetOk').check();
+  await expect($(page, 'cwSend')).toBeDisabled();
+  await $(page, 'cwWarnOk').check();
+  await expect($(page, 'cwSend')).toBeEnabled();
+  expect(await prompts(page)).toEqual([]);
+});
+
+test('k. on Base, only the uploaded IPFS folder is accepted as the card files address', async ({ page, who }) => {
+  await openPanel(page, who.owner, {}, DEPLOY_IPFS_URL);
+  await fixtureGateways(page);
+  await connect(page, who.owner);
+  for (const [baseUri, message] of [
+    ['ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG/', 'is not the one this site was built with. On Base it must be'],
+    [BASE_URI, `On Base the card files address must be the uploaded IPFS folder, ipfs://${META_CID}/`],
+  ]) {
+    await fill(page, { baseUri });
+    await $(page, 'cwCheck').click();
+    await expect($(page, 'cwBlockBox'), baseUri).toContainText(message);
+    await $(page, 'cwMainnetOk').check();
+    await expect($(page, 'cwSend')).toBeDisabled();
+    await $(page, 'cwEdit').click();
+  }
   expect(await prompts(page)).toEqual([]);
 });

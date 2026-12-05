@@ -14,3 +14,10 @@ export const DEPLOY_SITE_URL = 'https://splatz.example';
 // A build set up like the finished site on Base mainnet. Its owner page must never offer the panel.
 export const MAINNET_PORT = Number(process.env.E2E_MAINNET_PORT || 4614);
 export const MAINNET_URL = `http://127.0.0.1:${MAINNET_PORT}`;
+// The same test build, with a complete IPFS record of the card files (a stand-in made in global-setup.mjs).
+export const DEPLOY_IPFS_PORT = Number(process.env.E2E_DEPLOY_IPFS_PORT || 4615);
+export const DEPLOY_IPFS_URL = `http://127.0.0.1:${DEPLOY_IPFS_PORT}`;
+// The two made up folder CIDs of that stand-in, and where its files are.
+export const FIXTURE_META_CID = 'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
+export const FIXTURE_IMG_CID = 'bafybeicsof25lrr2433nnwzqdvdn3wn5mifrhjc3exmejpugmrxkd2ff3e';
+export const FIXTURE_DIR = '.e2e/ipfs-assets';

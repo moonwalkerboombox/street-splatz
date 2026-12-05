@@ -1,5 +1,5 @@
 // "Create the machine" on the owner page. The owner creates the SplatzMachine contract from the wallet
-// they already use, on Base Sepolia for the rehearsal or Base for the launch. Their key stays in the wallet.
+// they already use, on Base (recommended) or on the optional Base Sepolia test network. Their key stays in the wallet.
 // The checks live in create-checks.js. Nothing goes to the wallet until they pass.
 //
 // Once a creation request has been sent, this browser remembers it per network. Until the owner has seen
@@ -13,21 +13,25 @@ import { errorKind } from './chain.js';
 import * as wallet from './wallet.js';
 import { $, h } from './ui.js';
 import {
-  allowAnvilDeploy, buildProvenance, buildSiteUrl, chainInfo, chains, contractAddress, rpcOverride, viemChain,
+  allowAnvilDeploy, buildIpfs, buildProvenance, buildSiteUrl, chainInfo, chains, contractAddress, expectedOwner, rpcOverride, viemChain,
 } from './config.js';
 import {
-  DEFAULT_PRICE_ETH, baseUriWarnings, checkBaseUri, checkOwner, checkPrice, checkProvenance, siteUrlProblem,
+  DEFAULT_PRICE_ETH, IPFS_GATEWAYS, baseUriWarnings, cardImageCid, checkBaseUri, checkOwner, checkPrice, checkProvenance,
+  countGateways, defaultBaseUri, ipfsCidOf, launchBlocks, ownerWarnings, siteUrlProblem,
 } from './create-checks.js';
 
 export * from './create-checks.js';
 
-// The networks the owner can pick. Anvil only exists in the automated test build.
+// The networks the owner can pick. Base comes first and is picked unless a request on another network is
+// still open. Base Sepolia stays as an optional free test. Anvil only exists in the automated test build.
 export const NETWORKS = {
-  baseSepolia: { ...chains.baseSepolia, key: 'baseSepolia', what: 'Base Sepolia, the free rehearsal', mainnet: false },
-  base: { ...chains.base, key: 'base', what: 'Base, the real launch', mainnet: true },
+  base: { ...chains.base, key: 'base', what: 'Base, the real launch (recommended)', mainnet: true },
+  baseSepolia: { ...chains.baseSepolia, key: 'baseSepolia', what: 'Base Sepolia, an optional free test', mainnet: false },
   ...(allowAnvilDeploy ? { anvil: { ...chains.anvil, rpc: rpcOverride || chains.anvil.rpc, key: 'anvil', what: 'Anvil, the local test chain', mainnet: false } } : {}),
 };
 const FAUCET = 'https://portal.cdp.coinbase.com/products/faucet';
+// The compiler Blockscout must use, as its list shows it. The same as contracts/foundry.toml.
+export const COMPILER = 'v0.8.28+commit.7893614a';
 // How long to wait for the network to confirm. The local test chain is quick, so its tests can reach the "not yet" path.
 const receiptTimeout = (net) => (net.key === 'anvil' ? 6_000 : 180_000);
 
@@ -61,7 +65,9 @@ const decodeValues = (net, v) => (v ? { network: net, owner: v.owner, baseUri: v
 
 // ---------- the panel ----------
 
-const C = { session: null, ownerAuto: null, reviewed: null, warnings: [], checking: false, busy: false, done: false };
+// The review sorts what it found three ways: blocks (nothing can be sent), owner warnings (the owner must type the
+// last 4 characters of the owner address) and warnings (a tick). One tick never clears an owner or folder problem.
+const C = { session: null, reviewed: null, blocks: [], ownerWarnings: [], warnings: [], checking: false, busy: false, done: false };
 
 const link = (url, text) => h('a', { href: url, target: '_blank', rel: 'noopener' }, text);
 const txLink = (net, hash) => (net.explorer ? link(`${net.explorer}/tx/${hash}`, `View it on ${net.explorerName}`) : null);
@@ -77,6 +83,9 @@ const readerFor = (net, timeout = 15_000) => createPublicClient({
   chain: viemChain(net), transport: http(net.rpc, { timeout, retryCount: 2 }), pollingInterval: net.key === 'anvil' ? 250 : 2_000,
 });
 const ownerIsSender = (values) => !!C.session && values?.owner === C.session.account;
+// The owner address must be typed back when the owner wallet is not the expected one or not the connected one
+// (on Base), or the connected wallet is not the expected one.
+const needsRetype = (values, net) => !!values && (C.ownerWarnings.length > 0 || (!!net?.mainnet && !ownerIsSender(values)));
 
 function status(kind, text, ...extra) {
   const parts = extra.filter(Boolean).flatMap((e) => [' ', e]);
@@ -101,10 +110,11 @@ function sendBlocker() {
   if (C.busy || C.checking || C.done || !v || !net) return 'busy';
   if (!C.session) return 'Connect a wallet first. Nothing was sent.';
   if (recordFor(net.key) && !$('cwAnother').checked) return 'This browser already sent a request on this network. Read the note above. Nothing was sent.';
-  if (C.warnings.length && !$('cwWarnOk').checked) return 'Read the warnings and tick the box to go on. Nothing was sent.';
-  if (net.mainnet && !ownerIsSender(v) && $('cwRetype').value.trim().toLowerCase() !== v.owner.slice(-4).toLowerCase()) {
+  if (C.blocks.length) return 'This machine cannot be created from this page as it is. Read the red box. Nothing was sent.';
+  if (needsRetype(v, net) && $('cwRetype').value.trim().toLowerCase() !== v.owner.slice(-4).toLowerCase()) {
     return 'Type the last 4 characters of the owner address to confirm it. Nothing was sent.';
   }
+  if (C.warnings.length && !$('cwWarnOk').checked) return 'Read the warnings and tick the box to go on. Nothing was sent.';
   if (net.mainnet && !$('cwMainnetOk').checked) return 'Tick the box to confirm. Nothing was sent.';
   return null;
 }
@@ -129,6 +139,8 @@ function renderPrior(net) {
   $('cwPriorText').replaceChildren(texts[0], ...(where ? [' ', where] : []));
   $('cwAnotherText').textContent = texts[1];
   $('cwRecheck').hidden = !(rec.hash && (rec.status === 'sent' || rec.status === 'created'));
+  // The done screen (with the source code publishing details) can be shown again for a machine already checked.
+  $('cwShowDone').hidden = !(rec.status === 'checked' && rec.hash && rec.address && rec.values);
   return rec;
 }
 
@@ -139,6 +151,10 @@ function render() {
   const locked = !!rec && rec.status !== 'checked' && !$('cwAnother').checked;
   const v = C.reviewed;
   $('cwAccount').textContent = C.session ? `Connected: ${C.session.account}` : 'Not connected';
+  // Said as soon as the wallet connects, and again on the review as a warning that needs a tick.
+  const otherWallet = !!(C.session && expectedOwner && C.session.account !== expectedOwner);
+  $('cwNotOwner').hidden = !otherWallet;
+  if (otherWallet) $('cwNotOwner').textContent = `This is not the owner wallet this site expects (${expectedOwner}). Switch to that wallet in your wallet app before you create the machine.`;
   $('cwConnect').hidden = !!C.session;
   $('cwReview').hidden = !v || C.done || locked;
   $('cwForm').hidden = !!v || C.done || locked;
@@ -146,8 +162,11 @@ function render() {
   $('cwNetSet').disabled = !!v || C.busy || C.done || C.checking;
   $('cwAnother').disabled = C.busy;
   $('cwRecheck').disabled = C.busy;
+  $('cwShowDone').disabled = C.busy;
   $('cwMainnet').hidden = !(v && net?.mainnet);
-  $('cwRetypeBox').hidden = !(v && net?.mainnet && !ownerIsSender(v));
+  $('cwBlockBox').hidden = !(v && C.blocks.length);
+  $('cwOwnerBox').hidden = !needsRetype(v, net);
+  $('cwOwnerWarnList').hidden = !C.ownerWarnings.length;
   $('cwWarnBox').hidden = !(v && C.warnings.length);
   $('cwSend').disabled = !!sendBlocker();
   $('cwEdit').disabled = C.busy;
@@ -186,12 +205,10 @@ async function connect() {
 
 function setSession(provider, account) {
   C.session = account ? { provider, account: getAddress(account) } : null;
-  // The owner defaults to the connected wallet until the owner types something else.
+  // The owner field starts with the expected owner. Connecting a wallet never puts that wallet in it: an empty
+  // field gets the expected owner back (or the connected wallet only if this build expects no owner at all).
   const box = $('cwOwner');
-  if (C.session && (!box.value.trim() || box.value.trim() === C.ownerAuto)) {
-    box.value = C.session.account;
-    C.ownerAuto = C.session.account;
-  }
+  if (C.session && !box.value.trim()) box.value = expectedOwner || C.session.account;
   if (C.reviewed) { C.reviewed = null; } // a different wallet means checking the details again
   render();
 }
@@ -209,17 +226,97 @@ async function loads(url, origin) {
   } catch { return false; } finally { clearTimeout(timer); }
 }
 
-// Checks that need the network: is the owner a contract, and do the card files load.
-async function warningsFor(values) {
-  const net = values.network;
-  const warnings = baseUriWarnings(values.baseUri, buildSiteUrl);
-  const origin = new URL(values.baseUri).origin;
-  const jobs = [
-    Promise.all([loads(`${values.baseUri}collection.json`), loads(`${values.baseUri}1.json`, origin)]).then(([a, b]) => {
-      if (!a || !b) {
-        warnings.push(`This page could not open the card files at ${values.baseUri}collection.json and ${values.baseUri}1.json, or card 1's picture is not on ${origin}. Open both links in a new tab and check they show card details before you go on.`);
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+// One file through one gateway: { ok, bytes, sha256 }. A busy gateway (429, 5xx, no answer) gets two more tries.
+async function fetchFile(url, { tries = 3, timeoutMs = 15_000 } = {}) {
+  for (let i = 1; ; i++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let retry = true;
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+      if (res.ok) {
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        let sha256 = null;
+        try { sha256 = hex(await crypto.subtle.digest('SHA-256', bytes)); } catch { /* no hashing outside https */ }
+        return { ok: true, bytes, sha256 };
       }
-    }),
+      retry = res.status === 429 || res.status >= 500;
+    } catch { /* no answer */ } finally { clearTimeout(timer); }
+    if (!retry || i >= tries) return { ok: false };
+    await pause(600 * i);
+  }
+}
+const asJson = (r) => {
+  if (!r?.ok) return null;
+  try { const j = JSON.parse(new TextDecoder().decode(r.bytes)); return j && typeof j === 'object' ? j : null; } catch { return null; }
+};
+const isPng = (r) => !!r?.ok && [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((b, i) => r.bytes[i] === b);
+
+// Card files on IPFS: collection.json and card 1 must come through at least two public gateways, and card 1's
+// picture must be an ipfs:// link to card 001 in the uploaded pictures folder that comes through two gateways too.
+// When the build knows the uploaded files (assets/ipfs.json), every copy is compared with their sha256: a gateway
+// serving other bytes stops everything. On Base, card files that open nowhere or a wrong pictures folder stop it too.
+const NEED_GATEWAYS = 2;
+async function ipfsChecks(cid, mainnet) {
+  const blocks = [];
+  const warnings = [];
+  const hardOnBase = (text) => (mainnet ? blocks : warnings).push(text);
+  const known = buildIpfs.ready && cid === buildIpfs.metadataCid ? buildIpfs.sha256 || {} : null;
+  const where = (path) => IPFS_GATEWAYS.map((g) => `${g}${cid}/${path}`);
+  const [collections, cards] = await Promise.all(['collection.json', '1.json'].map((p) => Promise.all(where(p).map((u) => fetchFile(u)))));
+  // With the uploaded sha256 known, any answer is compared byte for byte. Without, an answer must at least be JSON.
+  const view = (list) => list.map((r) => ({ ok: known ? r.ok : !!asJson(r), sha256: r.sha256 }));
+  const coll = countGateways(view(collections), known?.collection);
+  const card = countGateways(view(cards), known?.card1);
+  if (coll.different || card.different) {
+    blocks.push(`A public IPFS gateway served ${coll.different ? 'a collection.json' : 'a 1.json'} from ipfs://${cid}/ that is not the file that was uploaded (its sha256 is different). Do not create the machine. Send this to the assistant.`);
+  }
+  const fewest = Math.min(coll.match, card.match);
+  const counts = `This page could open ipfs://${cid}/collection.json through ${coll.match} and ipfs://${cid}/1.json through ${card.match} of ${IPFS_GATEWAYS.length} public IPFS gateways.`;
+  if (fewest === 0 && mainnet) {
+    blocks.push(`${counts} On Base at least one must work for each before the machine is created. Public gateways are sometimes busy: wait a few minutes, select Change details, then Check details again.`);
+  } else if (fewest < NEED_GATEWAYS) {
+    warnings.push(`${counts} It needs at least ${NEED_GATEWAYS} for each. Open ${where('1.json')[0]} in a new tab and check it shows card details before you go on.`);
+  }
+  // Card 1's picture line, from copies that are the uploaded file (or any JSON copy when nothing is recorded).
+  const good = cards.filter((r, i) => view(cards)[i].ok && (!known || r.sha256 === known.card1)).map(asJson).filter(Boolean);
+  const images = [...new Set(good.map((c) => c.image))];
+  if (!images.length) return { blocks, warnings };
+  const imageCid = images.length === 1 ? cardImageCid(images[0], 1) : null;
+  if (!imageCid) {
+    hardOnBase(`Card 1's picture is ${images.join(' or ')}, not an ipfs:// link to 001.png in an IPFS folder. Wallets and marketplaces would not show it.`);
+    return { blocks, warnings };
+  }
+  if (buildIpfs.imagesCid && imageCid !== buildIpfs.imagesCid) {
+    hardOnBase(`Card 1's picture is in the IPFS folder ${imageCid}, not the picture folder this site was built with (${buildIpfs.imagesCid}).`);
+  }
+  const pictures = await Promise.all(IPFS_GATEWAYS.map((g) => fetchFile(`${g}${imageCid}/001.png`, { timeoutMs: 20_000 })));
+  const pic = countGateways(pictures.map((r) => ({ ok: isPng(r), sha256: r.sha256 })), imageCid === buildIpfs.imagesCid ? known?.image1 : null);
+  if (pic.different) blocks.push(`A public IPFS gateway served a card 1 picture from ipfs://${imageCid}/ that is not the picture that was uploaded (its sha256 is different). Do not create the machine. Send this to the assistant.`);
+  if (pic.match < NEED_GATEWAYS) {
+    warnings.push(`Card 1's picture (${images[0]}) opened through ${pic.match} of ${IPFS_GATEWAYS.length} public IPFS gateways. It needs at least ${NEED_GATEWAYS}. Open ${IPFS_GATEWAYS[0]}${imageCid}/001.png in a new tab and check it shows the card.`);
+  }
+  return { blocks, warnings };
+}
+
+// Checks that need the network: is the owner a contract, and do the card files load.
+async function findingsFor(values) {
+  const net = values.network;
+  const blocks = launchBlocks({ mainnet: net.mainnet, baseUri: values.baseUri, ipfs: buildIpfs, provenance: values.provenance });
+  const owners = ownerWarnings({ owner: values.owner, account: C.session?.account, expected: expectedOwner });
+  // On Base a wrong card files folder is a block (above), so it is not repeated as a warning.
+  const warnings = net.mainnet ? [] : baseUriWarnings(values.baseUri, buildSiteUrl, buildIpfs);
+  const cid = ipfsCidOf(values.baseUri);
+  const origin = cid ? null : new URL(values.baseUri).origin;
+  const jobs = [
+    cid ? ipfsChecks(cid, net.mainnet).then((r) => { blocks.push(...r.blocks); warnings.push(...r.warnings); })
+      : Promise.all([loads(`${values.baseUri}collection.json`), loads(`${values.baseUri}1.json`, origin)]).then(([a, b]) => {
+        if (!a || !b) {
+          warnings.push(`This page could not open the card files at ${values.baseUri}collection.json and ${values.baseUri}1.json, or card 1's picture is not on ${origin}. Open both links in a new tab and check they show card details before you go on.`);
+        }
+      }),
   ];
   if (!ownerIsSender(values)) {
     jobs.push(readerFor(net, 8_000).getCode({ address: values.owner }).then((code) => {
@@ -232,7 +329,7 @@ async function warningsFor(values) {
     }));
   }
   await Promise.all(jobs);
-  return warnings;
+  return { blocks, owners, warnings };
 }
 
 let reviewRun = 0;
@@ -246,12 +343,17 @@ async function review(e) {
   $('cwOwner').value = values.owner; // shown checksummed
   C.checking = true; render();
   status('wait', 'Checking the details. Nothing is sent.');
-  let warnings;
-  try { warnings = await warningsFor(values); } catch (err) { console.warn(err); warnings = ['This page could not finish its checks. Read the details carefully.']; }
+  let found;
+  try { found = await findingsFor(values); } catch (err) {
+    console.warn(err);
+    found = { blocks: ['This page could not finish its checks. Select Change details, then Check details again.'], owners: [], warnings: [] };
+  }
   C.checking = false;
   if (run !== reviewRun) return;
   C.reviewed = values;
-  C.warnings = warnings;
+  C.blocks = found.blocks;
+  C.ownerWarnings = found.owners;
+  C.warnings = found.warnings;
   const net = values.network;
   const row = (dt, ...dd) => h('div', null, h('dt', null, dt), h('dd', null, ...dd));
   $('cwSummary').replaceChildren(
@@ -263,7 +365,9 @@ async function review(e) {
     row('Card fingerprint', values.provenance, h('span', { class: 'create-note' }, 'It can never change.')),
     row('Sale', 'Starts closed. Nobody can buy until you open it on this page.'),
   );
-  $('cwWarnList').replaceChildren(...warnings.map((w) => h('li', null, w)));
+  $('cwBlockList').replaceChildren(...C.blocks.map((w) => h('li', null, w)));
+  $('cwOwnerWarnList').replaceChildren(...C.ownerWarnings.map((w) => h('li', null, w)));
+  $('cwWarnList').replaceChildren(...C.warnings.map((w) => h('li', null, w)));
   $('cwWarnOk').checked = false;
   $('cwMainnetOk').checked = false;
   $('cwRetype').value = '';
@@ -275,12 +379,13 @@ async function review(e) {
 function edit() {
   if (C.busy) return;
   C.reviewed = null;
+  C.blocks = [];
+  C.ownerWarnings = [];
   C.warnings = [];
   $('cwStatus').replaceChildren();
   render();
 }
 
-const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 async function retry(fn, tries = 6) {
   for (let i = 1; ; i++) {
     try { return await fn(); } catch (err) { if (i >= tries) throw err; await pause(1_500); }
@@ -369,7 +474,7 @@ async function send() {
       network: `Your wallet is not on ${L} and could not switch. Nothing was sent. Switch it to ${L} in the wallet and try again. ${switchHint(L)}`,
       unauthorized: 'Your wallet did not let this page use that account. Nothing was sent. Connect again and try again.',
       funds: net.mainnet
-        ? `This wallet does not have enough ETH on ${L} to pay the network fee. Nothing was sent. Add a little ETH on ${L} (about $1 is plenty) and try again.`
+        ? `This wallet does not have enough ETH on ${L} to pay the network fee. Nothing was sent. Add a little ETH on ${L} (about $2 is plenty) and try again.`
         : `This wallet does not have enough ETH on ${L} to pay the network fee. Nothing was sent. Get free test ETH from a ${L} faucet (0.01 is plenty) and try again.`,
       reverted: 'The network turned the request down, so no machine was created. The network fee for trying is spent. Check the details and try again.',
       lost: `The request was sent, but ${L} has not confirmed it yet. Do not send it again. Select Check again in a minute, or use the link.`,
@@ -385,7 +490,9 @@ async function send() {
 }
 
 // Reads the new machine back, checks its code and every stored value, and shows the result.
-async function finish(net, values, hash, address) {
+// again: the done screen shown later for a machine already checked. Owner, price, sale and cards left may have
+// changed since by design, so only what can never change is held to what was sent.
+async function finish(net, values, hash, address, { again = false } = {}) {
   const reader = readerFor(net);
   status('wait', 'Created. Reading it back to check it.', txLink(net, hash));
   try {
@@ -401,13 +508,13 @@ async function finish(net, values, hash, address) {
     saveRecord({ ...recordFor(net.key), network: net.key, hash, address, status: 'checked', values: encodeValues(values) });
     C.done = true;
     C.reviewed = null;
-    showDone(net, values, hash, address, { state, owner, provenance, price, contractURI, code, expected });
+    showDone(net, values, hash, address, { state, owner, provenance, price, contractURI, code, expected }, again);
   } catch (cause) {
     throw Object.assign(new Error('unread'), { kind: 'unread', address, cause });
   }
 }
 
-async function recheck() {
+async function recheck({ again = false } = {}) {
   const net = selectedNet();
   const rec = recordFor(net?.key);
   if (!rec?.hash || C.busy) return;
@@ -428,7 +535,7 @@ async function recheck() {
     } else {
       const address = getAddress(receipt.contractAddress);
       saveRecord({ ...rec, status: 'created', address });
-      await finish(net, decodeValues(net, rec.values), rec.hash, address);
+      await finish(net, decodeValues(net, rec.values), rec.hash, address, { again: again && rec.status === 'checked' });
     }
   } catch (err) {
     console.warn(err);
@@ -440,19 +547,19 @@ async function recheck() {
   render();
 }
 
-function showDone(net, values, hash, address, got) {
+function showDone(net, values, hash, address, got, again = false) {
   const [statePrice, remaining, saleOpen] = got.state;
   const wantUri = `${values.baseUri}collection.json`;
   const checks = [
-    ['Owner', got.owner, getAddress(got.owner) === values.owner],
-    ['Price', `${formatEther(got.price)} ETH`, got.price === values.price && statePrice === values.price],
+    ['Owner', got.owner, again ? null : getAddress(got.owner) === values.owner],
+    ['Price', `${formatEther(got.price)} ETH`, again ? null : got.price === values.price && statePrice === values.price],
     ['Card files address', got.contractURI.slice(0, -'collection.json'.length), got.contractURI === wantUri],
     ['Card fingerprint', got.provenance, got.provenance.toLowerCase() === values.provenance],
-    ['Sale', saleOpen ? 'Open' : 'Closed', saleOpen === false],
-    ['Cards left', String(remaining), remaining === 100n],
+    ['Sale', saleOpen ? 'Open' : 'Closed', again ? null : saleOpen === false],
+    ['Cards left', String(remaining), again ? null : remaining === 100n],
     ['Contract code', 'The code this page sent', !!got.code && got.code !== '0x' && got.code.toLowerCase() === (got.expected || '').toLowerCase()],
   ];
-  const allGood = checks.every((c) => c[2]);
+  const allGood = checks.every((c) => c[2] !== false);
   const explorers = [
     net.explorer && link(`${net.explorer}/address/${address}`, `View on ${net.explorerName}`),
     net.blockscout && link(`${net.blockscout}/address/${address}`, 'View on Blockscout'),
@@ -469,34 +576,39 @@ function showDone(net, values, hash, address, got) {
     h('h3', null, `Done. The machine is on ${net.label}.`),
     h('div', { class: 'create-addr' }, h('code', { id: 'cwAddress' }, address), copyButton(address, 'Copy the machine address')),
     explorers.length ? h('p', { class: 'create-links' }, ...explorers.flatMap((a, i) => (i ? [' ', a] : [a]))) : null,
-    h('p', null, allGood
-      ? 'This page read the new machine back. Everything matches what you saw before sending.'
+    h('p', null, allGood && again
+      ? 'This page read the machine back again. Its card files address, card fingerprint and code match what was sent. Owner, price, sale and cards left show what they are now.'
+      : allGood ? 'This page read the new machine back. Everything matches what you saw before sending.'
       : h('strong', null, 'Something does not match what you saw before sending. Do not use this machine. Ask for help before going on.')),
-    h('dl', { class: 'admin-dl', id: 'cwChecks' }, ...checks.map(([dt, dd, ok]) => h('div', { 'data-ok': String(ok) },
-      h('dt', null, dt), h('dd', null, dd, h('span', { class: ok ? 'create-ok' : 'create-no' }, ok ? ' Matches' : ' Does not match'))))),
-    h('h3', null, 'Next: point the site at the new machine'),
+    h('dl', { class: 'admin-dl', id: 'cwChecks' }, ...checks.map(([dt, dd, ok]) => h('div', { 'data-ok': ok === null ? 'now' : String(ok) },
+      h('dt', null, dt), h('dd', null, dd, ok === null ? h('span', { class: 'create-note' }, ' (now)')
+        : h('span', { class: ok ? 'create-ok' : 'create-no' }, ok ? ' Matches' : ' Does not match'))))),
+    h('p', { class: 'create-warn', id: 'cwKeepOpen' }, h('strong', null, 'Keep this tab open until the source code is published. '),
+      'Copy the machine address and the constructor arguments into a note too. After a reload, select Show the done screen again. Once the site has the machine address on Base, this panel is gone.'),
+    h('h3', null, 'Next: publish the source code, then point the site at the new machine'),
     siteHasMachine
       ? h('p', { class: 'create-warn', id: 'cwSiteHas' }, `This site now runs machine ${contractAddress} on ${chainInfo.label}. Only change the settings below if you mean to move the site to the new machine. Cards already sold stay on the old one.`)
       : null,
     h('ol', { class: 'create-steps' },
-      h('li', null, 'In Cloudflare, open Workers & Pages, then your site, then Settings. Under Build, find Build variables and secrets. Use the settings for production builds, not the ones for Previews.'),
-      h('li', null, 'Set these variables. Leave SITE_URL as it is.',
+      // First, while this screen and its constructor arguments are still here (Step 4 of the launch guide).
+      net.mainnet
+        ? h('li', { id: 'cwPublish' }, h('strong', null, 'Publish the source code first. '),
+          'On Blockscout, open the machine, then Contract, then Verify & publish. Choose Solidity (Standard JSON input), upload ',
+          link('/source/SplatzMachine.input.json', 'this file'),
+          `, and enter the contract name SplatzMachine and the compiler version ${COMPILER}. If it asks for a license, pick No License (None). Leave Try to fetch constructor arguments automatically on. Only if that fails, paste these constructor arguments:`,
+          varRow('Constructor arguments', ctorArgs),
+          'Go on only when it says the source is verified and matches. A developer can do the same from the command line (contracts/DEPLOY-ADVANCED.md). It needs no key.')
+        : null,
+      h('li', null, 'In Cloudflare, open Workers & Pages, then the street-splatz Pages project, then Settings, then Variables and Secrets. Pick Production, not Preview.'),
+      h('li', null, 'Set these variables as plain text (not Secret or Encrypt). Leave SITE_URL as it is.',
         varRow('VITE_CHAIN', net.key), varRow('VITE_CONTRACT_ADDRESS', address),
         priceEth !== DEFAULT_PRICE_ETH
           ? varRow('VITE_FIFTY_CENT_PRICE_ETH', priceEth, `Only if ${priceEth} ETH is about 50 cents. It keeps the "about 50 cents" note next to the price.`)
           : null),
-      h('li', null, 'Redeploy the site. Changing a variable does not update the site by itself. In Cloudflare, retry the latest build (Deployments, then View build history), or push any change to the production branch (main, unless you changed it).'),
-      net.mainnet
-        ? h('li', { id: 'cwPublish' }, h('strong', null, 'Publish the source code before you open the sale. '),
-          'On Blockscout, open the machine, then Contract, then Verify & publish. Choose Solidity (Standard JSON input), upload ',
-          link('/source/SplatzMachine.input.json', 'this file'),
-          ', and enter the contract name SplatzMachine and the compiler version v0.8.28. If it asks for constructor arguments, paste these:',
-          varRow('Constructor arguments', ctorArgs),
-          'Go on only when it says the source is verified and matches. A developer can do the same from the command line (contracts/DEPLOY-ADVANCED.md). It needs no key.')
-        : null,
+      h('li', null, 'Redeploy the site. Changing a variable does not update the site by itself. In Cloudflare, open Deployments, find the latest production deployment, open its ... menu and select Retry deployment. Pushing a change to the production branch works too.'),
       h('li', null, 'When the new site is up, come back to this page, connect the owner wallet and select Open sale. The sale stays closed until you do.')),
     net.key === 'baseSepolia'
-      ? h('p', { class: 'create-note' }, 'This is the rehearsal machine. When the rehearsal works from start to finish, come back here and create the real one on Base. You can try publishing its source code here too, for practice.')
+      ? h('p', { class: 'create-note' }, 'This is a test machine on Base Sepolia. The real one is created on Base.')
       : null,
     txLink(net, hash) ? h('p', { class: 'create-note' }, txLink(net, hash)) : null,
   ].filter(Boolean));
@@ -512,20 +624,22 @@ export function setupCreate({ show }) {
   const open = nets.find((n) => all[n.key] && all[n.key].status !== 'checked');
   $('cwNets').replaceChildren(...nets.map((n, i) => h('label', { class: 'create-radio' },
     h('input', { type: 'radio', name: 'cwNet', value: n.key, checked: open ? n === open : i === 0 }), h('span', null, n.what))));
-  $('cwBase').value = buildSiteUrl ? `${buildSiteUrl}/meta/` : '';
+  $('cwBase').value = defaultBaseUri({ metadataCid: buildIpfs.metadataCid, siteUrl: buildSiteUrl });
+  $('cwOwner').value = expectedOwner || '';
   $('cwPrice').value = DEFAULT_PRICE_ETH;
   $('cwProv').textContent = checkProvenance(buildProvenance).value || 'Missing from this build';
   const siteProblem = siteUrlProblem(buildSiteUrl);
   $('cwSiteWarn').hidden = !siteProblem;
   if (siteProblem) {
-    $('cwSiteWarn').textContent = `${siteProblem} The card files of this site point at the wrong place. Go back to Step 1 of the launch guide: add SITE_URL in Cloudflare, start a new build, then reload this page.`;
+    $('cwSiteWarn').textContent = `${siteProblem} The card files of this site point at the wrong place. Go back to Step 1 of the launch guide: add SITE_URL in Cloudflare (Settings, Variables and Secrets, Production), retry the latest deployment, then reload this page.`;
   }
 
   $('cwConnect').addEventListener('click', connect);
   $('cwForm').addEventListener('submit', review);
   $('cwSend').addEventListener('click', send);
   $('cwEdit').addEventListener('click', edit);
-  $('cwRecheck').addEventListener('click', recheck);
+  $('cwRecheck').addEventListener('click', () => recheck());
+  $('cwShowDone').addEventListener('click', () => recheck({ again: true }));
   $('cwNets').addEventListener('change', () => { $('cwAnother').checked = false; render(); });
   for (const id of ['cwMainnetOk', 'cwWarnOk', 'cwAnother']) $(id).addEventListener('change', render);
   $('cwRetype').addEventListener('input', render);

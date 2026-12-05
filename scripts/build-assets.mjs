@@ -10,8 +10,11 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, copyFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { COLLECTION_IMAGE_CARD, collectionJson } from './lib/collection.mjs';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+// --root <dir> builds a copy of the repo instead (the tests of the IPFS scripts use it).
+const rootArg = process.argv.indexOf('--root');
+const root = rootArg > 0 ? process.argv[rootArg + 1] : join(dirname(fileURLToPath(import.meta.url)), '..');
 const SITE_URL = (process.env.SITE_URL || 'http://localhost:5173').replace(/\/+$/, '');
 const TOTAL = 100;
 const EXPECTED = { 'Street Legend': 4, 'Block Hitter': 23, 'Fresh Drop': 55, 'Pavement Card': 18 };
@@ -105,12 +108,7 @@ writeFileSync(join(pub, 'img', 'share.jpg'), share);
 // in order png 001, metadata 001, png 002, metadata 002 and so on, using the untouched source files.
 const provenance = '0x' + sha(Buffer.from(fileHashes.join('')));
 
-writeFileSync(join(pub, 'meta', 'collection.json'), JSON.stringify({
-  name: 'Street Splatz',
-  description: 'Genesis Drop. 100 only. Wild flavor drops from The Machine on Base.',
-  image: `${SITE_URL}/img/016.png`,
-  external_link: SITE_URL,
-}, null, 2));
+writeFileSync(join(pub, 'meta', 'collection.json'), collectionJson({ image: `${SITE_URL}/img/${COLLECTION_IMAGE_CARD}.png`, externalLink: SITE_URL }));
 writeFileSync(join(pub, 'cards.json'), JSON.stringify({ statNames: STATS, tiers: EXPECTED, provenance, cards }));
 writeFileSync(join(root, 'assets', 'provenance.json'), JSON.stringify({ provenance, method: 'sha256 over concatenated sha256 hex of png NNN then metadata NNN, cards 001 to 100, source files in assets/' }, null, 2) + '\n');
 console.log(`built ${cards.length} cards for ${SITE_URL}`, counts, provenance);

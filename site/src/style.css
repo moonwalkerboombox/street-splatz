@@ -578,6 +578,9 @@ fieldset:disabled .create-radio:not(:has(input:checked)){display:none;}
 #cwAccount{overflow-wrap:anywhere;word-break:break-all;}
 .create-warn p,.create-warn li{overflow-wrap:anywhere;}
 .create-warn-list{padding-left:18px;display:flex;flex-direction:column;gap:6px;}
+.create-warn-list[hidden]{display:none;}
+.create-block{color:#f0c8c8;}
+.create-block .create-warn-list{list-style:disc;}
 .create-warn label{align-items:flex-start;}
 .create-warn input[type="checkbox"]{flex-shrink:0;margin-top:2px;}
 .create-retype{display:flex;flex-direction:column;gap:6px;}

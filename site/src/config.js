@@ -1,5 +1,6 @@
 // Build time settings. See .env.example.
 import { getAddress, isAddress, parseEther } from 'viem';
+import { expectedOwnerFrom } from './create-checks.js';
 
 const CHAINS = {
   base: {
@@ -14,6 +15,12 @@ const CHAINS = {
 };
 
 const env = import.meta.env;
+
+// Rehearsal builds only (scripts/rehearse.mjs): Base, but read and written through a local fork of Base.
+// The real build refuses the setting in scripts/check-build-env.mjs, so a launch build never has it.
+/* global __BUILD_REHEARSAL_RPC__ */
+export const rehearsalRpc = typeof __BUILD_REHEARSAL_RPC__ === 'string' ? __BUILD_REHEARSAL_RPC__ : '';
+if (rehearsalRpc) CHAINS.base.rpc = rehearsalRpc;
 const key = CHAINS[env.VITE_CHAIN] ? env.VITE_CHAIN : 'base';
 const rawAddress = (env.VITE_CONTRACT_ADDRESS || '').trim();
 const validAddress = isAddress(rawAddress, { strict: false });
@@ -50,9 +57,13 @@ export const chain = viemChain(chainInfo);
 
 // The site address and card fingerprint this page was built with. The owner page uses them to fill in
 // the "Create the machine" form. Both are fixed by vite.config.js at build time.
-/* global __BUILD_SITE_URL__, __BUILD_PROVENANCE__, __BUILD_ALLOW_ANVIL__ */
+/* global __BUILD_SITE_URL__, __BUILD_PROVENANCE__, __BUILD_ALLOW_ANVIL__, __BUILD_IPFS__ */
 export const buildSiteUrl = typeof __BUILD_SITE_URL__ === 'string' ? __BUILD_SITE_URL__ : '';
 export const buildProvenance = typeof __BUILD_PROVENANCE__ === 'string' ? __BUILD_PROVENANCE__ : '';
+// The IPFS folders from assets/ipfs.json, when the card files have been uploaded: { metadataCid, imagesCid }.
+export const buildIpfs = typeof __BUILD_IPFS__ === 'object' && __BUILD_IPFS__ ? __BUILD_IPFS__ : {};
+// The wallet that should own the machine. VITE_OWNER_ADDRESS changes it. See create-checks.js.
+export const expectedOwner = expectedOwnerFrom(env.VITE_OWNER_ADDRESS);
 // Only the test build may create a machine on a local anvil chain. scripts/check-build-env.mjs refuses it elsewhere.
 export const allowAnvilDeploy = typeof __BUILD_ALLOW_ANVIL__ !== 'undefined' && __BUILD_ALLOW_ANVIL__ === true && key === 'anvil';
 
