@@ -448,7 +448,15 @@ test('k. a confirmed transaction that created no machine is never taken as a fai
   await expect($(page, 'cwRecheck')).toBeVisible();
   await $(page, 'cwRecheck').click();
   await expect($(page, 'cwStatus')).toContainText('The machine is not on Anvil yet. Do not send it again.', { timeout: 30_000 });
-  // Only the owner saying so lets a new one go out.
+  // Only the owner saying so lets a new one go out, and only one: a second "not yet" locks the form again.
+  await $(page, 'cwAnother').check();
+  await $(page, 'cwCheck').click();
+  await $(page, 'cwSend').click();
+  await expect($(page, 'cwStatus')).toContainText('the machine is not on Anvil yet. Do not send it again.', { timeout: 30_000 });
+  await expect($(page, 'cwAnother')).not.toBeChecked();
+  await expect($(page, 'cwSend')).toBeHidden();
+  await expect($(page, 'cwForm')).toBeHidden();
+  expect((await wallet(page)).sent).toHaveLength(2);
   await setWallet(page, { confirmNoop: false });
   await $(page, 'cwAnother').check();
   await $(page, 'cwCheck').click();

@@ -484,6 +484,9 @@ async function send() {
   const reader = readerFor(net);
   let hash;
   let asked = false;
+  let prior = null;
+  let planned = null;
+  let salt = null;
   try {
     status('wait', `Checking that your wallet is on ${net.label}. If it asks to switch, say yes.`);
     try {
@@ -501,18 +504,23 @@ async function send() {
     status('wait', 'Approve the request in your wallet. It shows a network fee and no other payment.');
     const walletClient = createWalletClient({ account, chain: viemChain(net), transport: custom(provider) });
     const initCode = encodeDeployData({ abi, bytecode, args: [values.owner, values.baseUri, values.price, values.provenance] });
-    // Base and Base Sepolia always have the factory, so a failed read there is not a reason to send the other way,
-    // which smart wallets cannot do. Only a network that answers with no code at all gets the plain way.
-    let factoryCode = null;
-    try { factoryCode = await reader.getCode({ address: CREATE2_FACTORY }); } catch (err) { console.warn(err); }
-    const useFactory = hasCode(factoryCode) || (factoryCode === null && FACTORY_NETWORKS.includes(net.key));
-    let planned = null;
+    // Base and Base Sepolia always have the factory, so the page never reads it there and never sends the other
+    // way, which smart wallets cannot do. Elsewhere only a network that answers with no code gets the plain way.
+    let useFactory = FACTORY_NETWORKS.includes(net.key);
+    if (!useFactory) {
+      let factoryCode = null;
+      try { factoryCode = await reader.getCode({ address: CREATE2_FACTORY }); } catch (err) { console.warn(err); }
+      useFactory = factoryCode !== '0x' && factoryCode !== undefined;
+    }
+    prior = recordFor(net.key);
     asked = true;
     if (useFactory) {
-      const salt = randomSalt();
+      salt = randomSalt();
       planned = getContractAddress({ opcode: 'CREATE2', from: CREATE2_FACTORY, salt, bytecode: initCode });
       // Saved before the wallet is asked: if the page never hears back, it can still look for the machine there.
-      saveRecord({ network: net.key, status: 'asked', from: account, planned, values: encodeValues(values) });
+      // A record for this attempt locks the form again, whatever was ticked to allow it.
+      saveRecord({ network: net.key, status: 'asked', from: account, planned, salt, values: encodeValues(values) });
+      $('cwAnother').checked = false;
       hash = await walletClient.sendTransaction({ account, chain: viemChain(net), to: CREATE2_FACTORY, data: concat([salt, initCode]) });
     } else {
       // A network without the factory. Only a plain wallet can do this.
@@ -522,7 +530,8 @@ async function send() {
       });
     }
     // From here on the page never sends another request for this network by itself.
-    saveRecord({ network: net.key, status: 'sent', hash, from: account, planned, values: encodeValues(values) });
+    saveRecord({ network: net.key, status: 'sent', hash, from: account, planned, salt, values: encodeValues(values) });
+    $('cwAnother').checked = false;
     C.reviewed = null;
     status('wait', `Sent. Waiting for ${net.label} to confirm it. This usually takes a few seconds. Do not send it again.`, txLink(net, hash));
 
@@ -532,13 +541,25 @@ async function send() {
     } catch (cause) {
       // A smart wallet may hand back a hash that never confirms while its own transaction creates the machine.
       if (!(planned && await machineAt(reader, planned, null, 1))) throw Object.assign(new Error('lost'), { kind: 'lost', cause });
+      // Found without the hash, so the hash proves nothing and is not kept or shown.
+      hash = null;
+      saveRecord({ ...recordFor(net.key), hash: null });
     }
-    const address = receipt ? await createdAddress(reader, receipt, planned) : getAddress(planned);
-    // Through the factory, only code at the planned address decides it, and its absence is never taken as final.
-    // A confirmed transaction that failed made nothing. One that succeeded without the machine may be a smart
-    // wallet's own transaction, with the real one still to come.
-    const notYet = planned && receipt?.status === 'success';
-    if (!address) throw Object.assign(new Error(notYet ? 'notyet' : 'reverted'), { kind: notYet ? 'notyet' : 'reverted' });
+    let address;
+    if (!planned) {
+      address = receipt.status === 'success' && receipt.contractAddress ? getAddress(receipt.contractAddress) : null;
+      if (!address) throw Object.assign(new Error('reverted'), { kind: 'reverted' });
+    } else if (!receipt) {
+      address = getAddress(planned);
+    } else {
+      // Through the factory, only code at the planned address decides it. Its absence is final only when the
+      // confirmed transaction is this very request (to the factory, with this salt) and it failed.
+      const found = await machineAt(reader, planned, receipt.blockNumber);
+      if (found === null) throw Object.assign(new Error('unreachable'), { kind: 'unreachable' });
+      if (found) address = getAddress(planned);
+      else if (receipt.status !== 'success' && await isOurRequest(reader, hash, salt)) throw Object.assign(new Error('reverted'), { kind: 'reverted' });
+      else throw Object.assign(new Error('notyet'), { kind: 'notyet' });
+    }
     saveRecord({ ...recordFor(net.key), status: 'created', address });
     await finish(net, values, hash, address);
   } catch (err) {
@@ -550,11 +571,12 @@ async function send() {
       forgetRecord(net.key);
       C.reviewed = values;
     } else if (!hash && asked && ['rejected', 'funds', 'network', 'unauthorized'].includes(kind)) {
-      // The wallet said no, so nothing went out. Forget the record saved before asking.
-      if (recordFor(net.key)?.status === 'asked') forgetRecord(net.key);
-    } else if (!hash && asked) {
+      // The wallet said no, so nothing went out. Put back what this browser knew before this attempt.
+      if (prior) saveRecord(prior); else forgetRecord(net.key);
+    } else if (!hash && asked && recordFor(net.key)?.status !== 'sent') {
       // The wallet was asked and the page never heard back. Some wallets send anyway.
-      saveRecord({ ...recordFor(net.key), network: net.key, status: 'asked', from: account, values: encodeValues(values) });
+      saveRecord({ network: net.key, status: 'asked', from: account, planned, salt, values: encodeValues(values) });
+      $('cwAnother').checked = false;
       C.reviewed = null;
     }
     const msg = {
@@ -567,6 +589,7 @@ async function send() {
         : `This wallet does not have enough ETH on ${L} to pay the network fee. Nothing was sent. Get free test ETH from a ${L} faucet (0.01 is plenty) and try again.`,
       reverted: 'The network turned the request down, so no machine was created. The network fee for trying is spent. Check the details and try again.',
       lost: `The request was sent, but ${L} has not confirmed it yet. Do not send it again. Select Check again in a minute, or use the link.`,
+      unreachable: `The request was sent, but this page could not reach ${L} to look for the machine. Do not send it again. Select Check again in a minute.`,
       notyet: `Your wallet sent a transaction, but the machine is not on ${L} yet. Do not send it again. Select Check again in a minute.`,
       unread: `The machine was created at ${err.address}, but this page could not read it back. Do not send it again. Select Check again in a minute.`,
     }[kind] || (hash
@@ -582,25 +605,39 @@ async function send() {
 // The address of the machine a confirmed request made, or null if it made none. Through the factory, the machine is
 // at the planned address once there is code there. A smart wallet can confirm a transaction that did not create it,
 // so a successful receipt alone is not enough.
-async function createdAddress(reader, receipt, planned) {
-  if (planned) return (await machineAt(reader, planned, receipt.blockNumber)) ? getAddress(planned) : null;
+async function createdAddress(receipt) {
   if (receipt.status !== 'success') return null;
   return receipt.contractAddress ? getAddress(receipt.contractAddress) : null;
 }
 
-// Whether there is code at the address. Asks a few times, a couple of seconds apart, because a public node can be a
-// block behind the one that gave the receipt. Never reads a block older than the receipt's.
+// Whether the transaction behind the hash is this very request: a call to the factory starting with this salt.
+async function isOurRequest(reader, hash, salt) {
+  if (!hash || !salt) return false;
+  try {
+    const tx = await retry(() => reader.getTransaction({ hash }));
+    return !!tx.to && getAddress(tx.to) === getAddress(CREATE2_FACTORY) && tx.input.toLowerCase().startsWith(salt.toLowerCase());
+  } catch (err) {
+    console.warn(err);
+    return false;
+  }
+}
+
+// Whether there is code at the address: true, false, or null when the network could not be asked at all.
+// Asks a few times, a couple of seconds apart, because a public node can be a block behind the one that gave the
+// receipt, and never takes an answer from a block older than the receipt's.
 async function machineAt(reader, address, minBlock, tries = 5) {
+  let answered = false;
   for (let i = 0; i < tries; i++) {
     try {
       const latest = await reader.getBlockNumber({ cacheTime: 0 });
       if (minBlock == null || latest >= minBlock) {
+        answered = true;
         if (hasCode(await reader.getCode({ address, blockTag: 'latest' }))) return true;
       }
-    } catch (err) { console.warn(err); }
+    } catch (err) { answered = false; console.warn(err); }
     if (i < tries - 1) await new Promise((r) => setTimeout(r, codePollMs));
   }
-  return false;
+  return answered ? false : null;
 }
 
 // Reads the new machine back, checks its code and every stored value, and shows the result.
@@ -631,22 +668,17 @@ async function finish(net, values, hash, address, { again = false } = {}) {
 async function recheck({ again = false } = {}) {
   const net = selectedNet();
   const rec = recordFor(net?.key);
-  if (!(rec?.hash || rec?.planned) || C.busy) return;
+  if (!(rec?.hash || rec?.planned || rec?.address) || C.busy) return;
   C.busy = true; render();
   status('wait', `Asking ${net.label} about the request.`, txLink(net, rec.hash));
   try {
     const reader = readerFor(net);
+    const unreachable = () => Object.assign(new Error('unreachable'), { kind: 'unreachable' });
+    const found = async (address, hash) => {
+      saveRecord({ ...rec, status: rec.status === 'checked' ? 'checked' : 'created', address });
+      await finish(net, decodeValues(net, rec.values), hash, address, { again: again && rec.status === 'checked' });
+    };
     let receipt = null;
-    let address = null;
-    // Through the factory, the machine at the planned address is the answer, whatever the hash says.
-    if (rec.planned && await machineAt(reader, rec.planned, null, 1)) {
-      address = getAddress(rec.planned);
-      saveRecord({ ...rec, status: 'created', address });
-      await finish(net, decodeValues(net, rec.values), rec.hash || null, address, { again: again && rec.status === 'checked' });
-      C.busy = false;
-      render();
-      return;
-    }
     if (rec.hash) {
       try {
         receipt = await reader.getTransactionReceipt({ hash: rec.hash });
@@ -654,21 +686,36 @@ async function recheck({ again = false } = {}) {
         if (!(err instanceof TransactionReceiptNotFoundError || (err instanceof BaseError && err.walk((e) => e instanceof TransactionReceiptNotFoundError)))) throw err;
       }
     }
-    if (rec.planned && rec.hash && !receipt) {
-      status('note', `${net.label} has not confirmed it yet. Do not send it again. Select Check again in a minute.`, txLink(net, rec.hash));
-    } else if (rec.planned && (!receipt || receipt.status === 'success')) {
-      status('note', `The machine is not on ${net.label} yet. Do not send it again. Select Check again in a minute. If your wallet's activity list shows nothing from this page, tick the box below to send a new one.`, txLink(net, rec.hash));
-    } else if (rec.planned) {
-      forgetRecord(net.key);
-      status('bad', 'The network turned that request down, so no machine was created. Check the details and try again.', txLink(net, rec.hash));
+    const L = net.label;
+    const keep = rec.status === 'created' || rec.status === 'checked';
+    if (rec.planned || (keep && rec.address)) {
+      // Through the factory (or for a machine already found), code at the address is the answer, whatever the hash says.
+      const at = rec.planned || rec.address;
+      const there = await machineAt(reader, at, receipt?.blockNumber ?? null, receipt ? 3 : 2);
+      if (there === null) throw unreachable();
+      if (there) {
+        await found(getAddress(at), receipt ? rec.hash : rec.hash && rec.status !== 'sent' ? rec.hash : null);
+      } else if (keep) {
+        // Never forget a machine this page found before.
+        status('bad', `This page could not find the machine at ${at} on ${L} right now. Do not send another. Select Check again in a minute.`);
+      } else if (rec.hash && !receipt) {
+        status('note', `${L} has not confirmed it yet. Do not send it again. Select Check again in a minute.`, txLink(net, rec.hash));
+      } else if (receipt && receipt.status !== 'success' && await isOurRequest(reader, rec.hash, rec.salt)) {
+        forgetRecord(net.key);
+        status('bad', 'The network turned that request down, so no machine was created. Check the details and try again.', txLink(net, rec.hash));
+      } else {
+        status('note', `The machine is not on ${L} yet. Do not send it again. Select Check again in a minute. If your wallet's activity list shows nothing from this page, tick the box below to send a new one.`, txLink(net, rec.hash));
+      }
     } else if (!receipt) {
-      status('note', `${net.label} has not confirmed it yet. Do not send it again. Select Check again in a minute.`, txLink(net, rec.hash));
-    } else if (!(address = await createdAddress(reader, receipt, null))) {
-      forgetRecord(net.key);
-      status('bad', 'The network turned that request down, so no machine was created. Check the details and try again.', txLink(net, rec.hash));
+      status('note', `${L} has not confirmed it yet. Do not send it again. Select Check again in a minute.`, txLink(net, rec.hash));
     } else {
-      saveRecord({ ...rec, status: 'created', address });
-      await finish(net, decodeValues(net, rec.values), rec.hash, address, { again: again && rec.status === 'checked' });
+      const address = await createdAddress(receipt);
+      if (address) {
+        await found(address, rec.hash);
+      } else {
+        forgetRecord(net.key);
+        status('bad', 'The network turned that request down, so no machine was created. Check the details and try again.', txLink(net, rec.hash));
+      }
     }
   } catch (err) {
     console.warn(err);
