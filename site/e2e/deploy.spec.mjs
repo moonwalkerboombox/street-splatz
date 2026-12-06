@@ -432,18 +432,55 @@ test('k. a smart wallet that cannot send a contract creation still creates the m
   expect((await wallet(page)).sent).toHaveLength(1);
 });
 
-test('k. a confirmed transaction that created no machine is reported as failed', async ({ page, who }) => {
-  // What a Coinbase Wallet did on Base: it confirmed its own upgrade transaction and created nothing.
+test('k. a confirmed transaction that created no machine is never taken as a failure', async ({ page, who }) => {
+  // What a Coinbase Wallet did on Base: it confirmed its own upgrade transaction and created nothing. The page must not
+  // invite a second send on that alone, as the real transaction may still come.
   await openPanel(page, who.owner, { confirmNoop: true });
   await pickNetwork(page, 'Anvil');
   await connect(page, who.owner);
   await $(page, 'cwCheck').click();
   await $(page, 'cwSend').click();
-  await expect($(page, 'cwStatus')).toContainText('The network turned the request down, so no machine was created.');
+  await expect($(page, 'cwStatus')).toContainText('the machine is not on Anvil yet. Do not send it again.', { timeout: 30_000 });
   const receipt = await client.getTransactionReceipt({ hash: (await wallet(page)).sent[0] });
   expect(receipt.status).toBe('success');
   await expect($(page, 'cwDone')).toBeHidden();
-  await expect($(page, 'cwSend')).toBeEnabled();
+  await expect($(page, 'cwSend')).toBeHidden();
+  await expect($(page, 'cwRecheck')).toBeVisible();
+  await $(page, 'cwRecheck').click();
+  await expect($(page, 'cwStatus')).toContainText('The machine is not on Anvil yet. Do not send it again.', { timeout: 30_000 });
+  // Only the owner saying so lets a new one go out.
+  await setWallet(page, { confirmNoop: false });
+  await $(page, 'cwAnother').check();
+  await $(page, 'cwCheck').click();
+  await $(page, 'cwSend').click();
+  await expect($(page, 'cwDone')).toBeVisible({ timeout: 30_000 });
+});
+
+test('k. a wallet hash that never confirms still finds the machine at the planned address', async ({ page, who }) => {
+  await openPanel(page, who.owner, { fakeHash: true });
+  await pickNetwork(page, 'Anvil');
+  await connect(page, who.owner);
+  await $(page, 'cwCheck').click();
+  await $(page, 'cwSend').click();
+  await expect($(page, 'cwDone')).toBeVisible({ timeout: 40_000 });
+  const address = getAddress(await $(page, 'cwAddress').innerText());
+  expect(await readAt(address, 'owner')).toBe(getAddress(who.owner));
+});
+
+test('k. a wallet that sends but never answers: Check again finds the machine', async ({ page, who }) => {
+  await openPanel(page, who.owner, { lateSend: true });
+  await pickNetwork(page, 'Anvil');
+  await connect(page, who.owner);
+  await $(page, 'cwCheck').click();
+  await $(page, 'cwSend').click();
+  await expect($(page, 'cwPrior')).toContainText('never heard back');
+  await expect($(page, 'cwSend')).toBeHidden();
+  await expect($(page, 'cwRecheck')).toBeVisible();
+  await $(page, 'cwRecheck').click();
+  await expect($(page, 'cwDone')).toBeVisible({ timeout: 30_000 });
+  const address = getAddress(await $(page, 'cwAddress').innerText());
+  expect(await readAt(address, 'owner')).toBe(getAddress(who.owner));
+  expect((await wallet(page)).sent).toHaveLength(1);
 });
 
 test('k. a creation that fails on chain is reported as failed', async ({ page, who }) => {

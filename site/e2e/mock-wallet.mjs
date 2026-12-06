@@ -13,6 +13,8 @@
 //                  creation transaction (no to address), as such wallets cannot send one
 //   confirmNoop    the wallet sends a harmless transaction of its own instead of the one asked for, which the network
 //                  confirms. Like the smart wallet upgrade that confirmed without creating the machine.
+//   fakeHash       the wallet sends the transaction but hands back a hash that never confirms (like a bundler's id)
+//   lateSend       the wallet sends the transaction but never answers the page (like a phone wallet that timed out)
 export function installMockWallet(cfg) {
   const realChain = '0x' + cfg.chainId.toString(16);
   const state = {
@@ -26,6 +28,8 @@ export function installMockWallet(cfg) {
     failTx: !!cfg.failTx,
     smartWallet: !!cfg.smartWallet,
     confirmNoop: !!cfg.confirmNoop,
+    fakeHash: !!cfg.fakeHash,
+    lateSend: !!cfg.lateSend,
     connected: false,
     known: !cfg.wrongChain || cfg.onSwitch !== 'unknown',
     requests: [],
@@ -85,6 +89,12 @@ export function installMockWallet(cfg) {
             const hash = await forward(method, [{ from: params[0].from, to: params[0].from, value: '0x0' }]);
             state.sent.push(hash);
             return hash;
+          }
+          if (state.fakeHash || state.lateSend) {
+            const real = await forward(method, params);
+            state.sent.push(real);
+            if (state.lateSend) throw fail(-32603, 'Request timed out.');
+            return '0x' + 'ab'.repeat(32);
           }
           const hash = await forward(method, state.txGas ? [{ ...params[0], gas: '0x' + state.txGas.toString(16) }] : params);
           state.sent.push(hash);
