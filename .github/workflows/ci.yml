@@ -22,11 +22,15 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: contracts/package-lock.json
+          cache-dependency-path: |
+            contracts/package-lock.json
+            site/package-lock.json
       # forge-std is installed from GitHub. Fetch it over https so no SSH key is needed.
       - run: git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
       # Foundry (forge, anvil, cast) comes from npm, the same way as on a laptop.
       - run: npm ci --prefix contracts
+      # The ABI check hashes the contract sources with viem, which comes from the site's packages.
+      - run: npm ci --prefix site
       # Runs the contract tests, then checks the site's ABI still matches the compiled contract.
       - run: npm run test:contracts
 
