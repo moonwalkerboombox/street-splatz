@@ -5,6 +5,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodeFunctionData, getAddress, numberToHex, parseEther, zeroAddress } from 'viem';
 import { abi } from '../src/abi.js';
+// The standard public CREATE2 factory the panel creates the machine through.
+const CREATE2_FACTORY = '0x4e59b44847b379578588920cA78FbF26c0B4956C';
 import { IPFS_GATEWAYS, IPFS_GATEWAY_ROUTE } from '../src/ipfs-gateways.js';
 import { client, rpc } from './chain.mjs';
 import { addWallet, expect, setWallet, test, wallet } from './fixtures.mjs';
@@ -168,6 +170,9 @@ test('k. the panel creates a machine on anvil that matches what it showed', asyn
   await expect($(page, 'cwDone')).toBeVisible({ timeout: 30_000 });
   const address = getAddress(await $(page, 'cwAddress').innerText());
   expect((await wallet(page)).sent).toHaveLength(1);
+  // Sent as a call to the standard CREATE2 factory, which any wallet can make, not as a contract creation.
+  const tx = await client.getTransaction({ hash: (await wallet(page)).sent[0] });
+  expect(getAddress(tx.to)).toBe(getAddress(CREATE2_FACTORY));
 
   // What is really on chain.
   expect(await readAt(address, 'owner')).toBe(getAddress(who.owner));
@@ -413,6 +418,32 @@ test('k. a wallet with no ETH, or too little, is told so and nothing is created'
   await $(page, 'cwSend').click();
   await expect($(page, 'cwStatus')).toContainText('does not have enough ETH');
   expect((await wallet(page)).sent).toHaveLength(0);
+});
+
+test('k. a smart wallet that cannot send a contract creation still creates the machine', async ({ page, who }) => {
+  await openPanel(page, who.owner, { smartWallet: true });
+  await pickNetwork(page, 'Anvil');
+  await connect(page, who.owner);
+  await $(page, 'cwCheck').click();
+  await $(page, 'cwSend').click();
+  await expect($(page, 'cwDone')).toBeVisible({ timeout: 30_000 });
+  const address = getAddress(await $(page, 'cwAddress').innerText());
+  expect(await readAt(address, 'owner')).toBe(getAddress(who.owner));
+  expect((await wallet(page)).sent).toHaveLength(1);
+});
+
+test('k. a confirmed transaction that created no machine is reported as failed', async ({ page, who }) => {
+  // What a Coinbase Wallet did on Base: it confirmed its own upgrade transaction and created nothing.
+  await openPanel(page, who.owner, { confirmNoop: true });
+  await pickNetwork(page, 'Anvil');
+  await connect(page, who.owner);
+  await $(page, 'cwCheck').click();
+  await $(page, 'cwSend').click();
+  await expect($(page, 'cwStatus')).toContainText('The network turned the request down, so no machine was created.');
+  const receipt = await client.getTransactionReceipt({ hash: (await wallet(page)).sent[0] });
+  expect(receipt.status).toBe('success');
+  await expect($(page, 'cwDone')).toBeHidden();
+  await expect($(page, 'cwSend')).toBeEnabled();
 });
 
 test('k. a creation that fails on chain is reported as failed', async ({ page, who }) => {

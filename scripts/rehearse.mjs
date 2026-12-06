@@ -293,7 +293,13 @@ async function main() {
   try {
     const forkBlock = await client.getBlockNumber({ cacheTime: 0 });
     note(`forked Base at block ${forkBlock}`);
-    check('owner wallet has no code on Base (a plain wallet)', (await client.getCode({ address: OWNER })) === undefined);
+    // A plain wallet has no code. A wallet upgraded to a smart wallet with EIP-7702 (as Coinbase Wallet does) has only
+    // a 23 byte delegation marker, 0xef0100 and the address of the wallet code. Either can own the machine. The
+    // withdraw step below sends ETH to it on this fork, which runs the real wallet code.
+    const ownerCode = (await client.getCode({ address: OWNER })) || '0x';
+    const delegated = /^0xef0100[0-9a-f]{40}$/i.test(ownerCode);
+    if (delegated) note(`owner wallet is a smart wallet (EIP-7702), its code is at 0x${ownerCode.slice(8)}`);
+    check('owner wallet is a plain wallet or an EIP-7702 smart wallet on Base', ownerCode === '0x' || delegated);
     note(`owner wallet balance on real Base at the fork block: ${viem.formatEther(await balance(OWNER))} ETH`);
 
     // The launch build settings pass the real build check, and the rehearsal switch is refused by it.

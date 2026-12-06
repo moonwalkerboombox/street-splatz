@@ -9,6 +9,10 @@
 //                  'ok' switches, 'unknown' fails with 4902 until the chain is added, 'reject' is a user refusal
 //   txGas          a number: sends every transaction with this gas limit, so a test can make one fail on chain
 //   failTx         the transaction request fails with an error that is not a refusal (like a wallet that timed out)
+//   smartWallet    acts like a smart wallet (a Coinbase Wallet upgraded with EIP-7702): it refuses a contract
+//                  creation transaction (no to address), as such wallets cannot send one
+//   confirmNoop    the wallet sends a harmless transaction of its own instead of the one asked for, which the network
+//                  confirms. Like the smart wallet upgrade that confirmed without creating the machine.
 export function installMockWallet(cfg) {
   const realChain = '0x' + cfg.chainId.toString(16);
   const state = {
@@ -20,6 +24,8 @@ export function installMockWallet(cfg) {
     holdTx: !!cfg.holdTx,
     txGas: cfg.txGas || null,
     failTx: !!cfg.failTx,
+    smartWallet: !!cfg.smartWallet,
+    confirmNoop: !!cfg.confirmNoop,
     connected: false,
     known: !cfg.wrongChain || cfg.onSwitch !== 'unknown',
     requests: [],
@@ -74,6 +80,12 @@ export function installMockWallet(cfg) {
           if (state.rejectTx) throw fail(4001, 'User rejected the request.');
           if (state.failTx) throw fail(-32603, 'Request timed out.');
           if (state.chainId !== realChain) throw fail(4901, 'The wallet is on another chain.');
+          if (state.smartWallet && !params[0].to) throw fail(-32602, 'Contract creation is not supported by this wallet.');
+          if (state.confirmNoop) {
+            const hash = await forward(method, [{ from: params[0].from, to: params[0].from, value: '0x0' }]);
+            state.sent.push(hash);
+            return hash;
+          }
           const hash = await forward(method, state.txGas ? [{ ...params[0], gas: '0x' + state.txGas.toString(16) }] : params);
           state.sent.push(hash);
           return hash;

@@ -6,7 +6,7 @@
 // that request through (or ticks a box saying they want another machine), the page will not send a second one.
 import {
   BaseError, ChainMismatchError, TransactionReceiptNotFoundError, createPublicClient, createWalletClient, custom,
-  encodeAbiParameters, encodeDeployData, formatEther, getAddress, http,
+  concat, encodeAbiParameters, encodeDeployData, formatEther, getAddress, getContractAddress, http, toHex,
 } from 'viem';
 import { abi } from './abi.js';
 import { errorKind } from './chain.js';
@@ -21,6 +21,15 @@ import {
 } from './create-checks.js';
 
 export * from './create-checks.js';
+
+// The machine is created through the standard public CREATE2 factory (the same address on Base, Base Sepolia and
+// Anvil) rather than by a contract creation transaction. Smart wallets, such as a Coinbase Wallet upgraded with
+// EIP-7702, cannot send a contract creation transaction, but any wallet can call a contract. The owner is passed to
+// the constructor, so the factory never owns anything. The address is known before sending, which also lets the
+// page check for the machine itself rather than trust the receipt.
+export const CREATE2_FACTORY = '0x4e59b44847b379578588920cA78FbF26c0B4956C';
+const randomSalt = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
+const hasCode = (code) => !!code && code !== '0x';
 
 // The networks the owner can pick. Base comes first and is picked unless a request on another network is
 // still open. Base Sepolia stays as an optional free test. Anvil only exists in the automated test build.
@@ -486,13 +495,24 @@ async function send() {
     const { bytecode } = await import('./bytecode.js');
     status('wait', 'Approve the request in your wallet. It shows a network fee and no other payment.');
     const walletClient = createWalletClient({ account, chain: viemChain(net), transport: custom(provider) });
+    const initCode = encodeDeployData({ abi, bytecode, args: [values.owner, values.baseUri, values.price, values.provenance] });
+    let factoryCode = null;
+    try { factoryCode = await reader.getCode({ address: CREATE2_FACTORY }); } catch (err) { console.warn(err); }
+    let planned = null;
     asked = true;
-    hash = await walletClient.deployContract({
-      abi, bytecode, account, chain: viemChain(net),
-      args: [values.owner, values.baseUri, values.price, values.provenance],
-    });
+    if (hasCode(factoryCode)) {
+      const salt = randomSalt();
+      planned = getContractAddress({ opcode: 'CREATE2', from: CREATE2_FACTORY, salt, bytecode: initCode });
+      hash = await walletClient.sendTransaction({ account, chain: viemChain(net), to: CREATE2_FACTORY, data: concat([salt, initCode]) });
+    } else {
+      // A network without the factory. Only a plain wallet can do this.
+      hash = await walletClient.deployContract({
+        abi, bytecode, account, chain: viemChain(net),
+        args: [values.owner, values.baseUri, values.price, values.provenance],
+      });
+    }
     // From here on the page never sends another request for this network by itself.
-    saveRecord({ network: net.key, status: 'sent', hash, from: account, values: encodeValues(values) });
+    saveRecord({ network: net.key, status: 'sent', hash, from: account, planned, values: encodeValues(values) });
     C.reviewed = null;
     status('wait', `Sent. Waiting for ${net.label} to confirm it. This usually takes a few seconds. Do not send it again.`, txLink(net, hash));
 
@@ -502,8 +522,8 @@ async function send() {
     } catch (cause) {
       throw Object.assign(new Error('lost'), { kind: 'lost', cause });
     }
-    if (receipt.status !== 'success' || !receipt.contractAddress) throw Object.assign(new Error('reverted'), { kind: 'reverted' });
-    const address = getAddress(receipt.contractAddress);
+    const address = await createdAddress(reader, receipt, planned);
+    if (!address) throw Object.assign(new Error('reverted'), { kind: 'reverted' });
     saveRecord({ ...recordFor(net.key), status: 'created', address });
     await finish(net, values, hash, address);
   } catch (err) {
@@ -540,6 +560,15 @@ async function send() {
   render();
 }
 
+// The address of the machine a confirmed request made, or null if it made none. Through the factory, the machine is
+// at the planned address once there is code there. A smart wallet can confirm a transaction that did not create it,
+// so a successful receipt alone is not enough.
+async function createdAddress(reader, receipt, planned) {
+  if (receipt.status !== 'success') return null;
+  if (planned) return hasCode(await retry(() => reader.getCode({ address: planned }))) ? getAddress(planned) : null;
+  return receipt.contractAddress ? getAddress(receipt.contractAddress) : null;
+}
+
 // Reads the new machine back, checks its code and every stored value, and shows the result.
 // again: the done screen shown later for a machine already checked. Owner, price, sale and cards left may have
 // changed since by design, so only what can never change is held to what was sent.
@@ -573,6 +602,7 @@ async function recheck({ again = false } = {}) {
   status('wait', `Asking ${net.label} about the request.`, txLink(net, rec.hash));
   try {
     let receipt = null;
+    let address = null;
     try {
       receipt = await readerFor(net).getTransactionReceipt({ hash: rec.hash });
     } catch (err) {
@@ -580,11 +610,10 @@ async function recheck({ again = false } = {}) {
     }
     if (!receipt) {
       status('note', `${net.label} has not confirmed it yet. Do not send it again. Select Check again in a minute.`, txLink(net, rec.hash));
-    } else if (receipt.status !== 'success' || !receipt.contractAddress) {
+    } else if (!(address = await createdAddress(readerFor(net), receipt, rec.planned))) {
       forgetRecord(net.key);
       status('bad', 'The network turned that request down, so no machine was created. Check the details and try again.', txLink(net, rec.hash));
     } else {
-      const address = getAddress(receipt.contractAddress);
       saveRecord({ ...rec, status: 'created', address });
       await finish(net, decodeValues(net, rec.values), rec.hash, address, { again: again && rec.status === 'checked' });
     }
