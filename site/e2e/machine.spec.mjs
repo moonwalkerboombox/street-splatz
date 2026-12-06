@@ -74,6 +74,10 @@ test('b, c, k. happy path, then crank again for a second card, with a clean cons
   await expect(page.locator('#walletNavAddr')).toHaveText(short(who.buyer));
   await expect(page.locator('#dropsList li')).toHaveCount(1);
   await expect(page.locator('#dropsList li')).toContainText(cardById.get(first.id).name);
+  // The pulled card shows as its picture and opens its page on OpenSea.
+  await expect(page.locator('#dropsList li img')).toHaveAttribute('src', cardById.get(first.id).img);
+  await expect(page.locator('#dropsList li a')).toHaveAttribute('href', new RegExp(`^https://opensea\\.io/assets/base/0x[0-9a-fA-F]{40}/${first.id}$`));
+  await expect(page.locator('#dropsAll')).toBeVisible();
 
   // The token's metadata address on chain points at a file this site really serves.
   const uri = await read('tokenURI', [BigInt(first.id)]);

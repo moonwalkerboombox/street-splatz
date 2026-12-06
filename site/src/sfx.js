@@ -51,12 +51,14 @@ export function play(name, opts) {
   } catch { /* sound never breaks the page */ }
 }
 
-// The crank, for as long as a pull is pending. Returns stop(), safe to call more than once.
-// sound.js stops a loop by itself after 20 seconds unless told how long it may run. A wallet can take far
-// longer than that, and the page always stops the crank itself, so the limit is ten minutes.
+// The crank when a pull starts. Returns stop(), safe to call more than once.
+// Only a short turn: the visitor is usually reading and approving in the wallet then, and a crank that kept
+// going for the whole wait (a phone wallet can take a minute or more) was an annoying rumble. So it stops by
+// itself after CRANK_SECONDS, and the page stops it sooner if the pull ends first.
+const CRANK_SECONDS = 2.5;
 export function crank() {
   let stop = null; let done = false;
-  try { note('crankLoop'); if (!muted()) stop = sound?.play('crankLoop', { max: 600 }); } catch { /* silent */ }
+  try { note('crankLoop'); if (!muted()) stop = sound?.play('crankLoop', { max: CRANK_SECONDS }); } catch { /* silent */ }
   return () => {
     if (done) return;
     done = true;

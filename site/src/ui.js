@@ -343,7 +343,7 @@ export function setupGlassEgg(canScare = () => true) {
 /* ---------- gallery and odds ---------- */
 
 let shownGallery = null;
-export function renderGallery(cards, pulledIds) {
+export function renderGallery(cards, pulledIds, tokenLink) {
   const key = [...pulledIds].join(',');
   if (key === shownGallery) return;
   shownGallery = key;
@@ -351,7 +351,11 @@ export function renderGallery(cards, pulledIds) {
   $('galleryGrid').replaceChildren(...cards.map((c) => {
     const pulled = pulledIds.has(c.id);
     const label = pulled ? `#${pad3(c.id)} ${c.name} · ${c.rarity}` : 'Still in The Machine';
-    const say = () => { pick.textContent = pulled ? label : `#${pad3(c.id)} is still in The Machine.`; };
+    const say = () => {
+      const link = pulled && tokenLink?.(c.id);
+      pick.replaceChildren(pulled ? label : `#${pad3(c.id)} is still in The Machine.`,
+        ...(link ? [' ', h('a', { href: link.url, target: '_blank', rel: 'noopener' }, link.label)] : []));
+    };
     const ball = h('button', {
       type: 'button', class: `gball ${pulled ? 'pulled' : 'locked'}`, tabindex: pulled ? null : '-1',
       'aria-label': pulled ? label : `Number ${c.id}. Still in The Machine`,
@@ -381,15 +385,32 @@ export function renderOdds(tiers, leftByTier, remaining) {
   }));
 }
 
-export function renderDrops(pulls, cardById, shortAddress) {
-  $('drops').hidden = pulls.length === 0;
-  $('dropsList').replaceChildren(...pulls.map((p) => {
-    const c = cardById.get(p.id);
-    if (!c) return null;
+// Every card pulled so far, as the real card picture, newest first where known. Each one opens its page on
+// OpenSea (or the explorer on a test network). ids comes in the order to show; links gives each card's link.
+let shownDrops = null;
+export function renderDrops(ids, cardById, { tokenLink, collectionLink } = {}) {
+  const cards = ids.map((id) => cardById.get(id)).filter(Boolean);
+  const key = cards.map((c) => c.id).join(',');
+  $('drops').hidden = cards.length === 0;
+  const all = collectionLink?.();
+  $('dropsAll').hidden = !all || cards.length === 0;
+  if (all) $('dropsAll').href = all.url;
+  if (key === shownDrops) return;
+  shownDrops = key;
+  $('dropsList').replaceChildren(...cards.map((c) => {
+    const link = tokenLink?.(c.id);
+    const label = `#${pad3(c.id)} ${c.name}, ${c.rarity}${link ? `. ${link.label}` : ''}`;
     const dot = h('i', { class: 'tier-dot' });
-    dot.style.background = c.color;
-    return h('li', null, dot, h('strong', null, `#${pad3(c.id)} ${c.name}`), ` ${c.rarity} · ${shortAddress(p.to)}`);
-  }).filter(Boolean));
+    dot.style.background = tierColor(c.rarity);
+    const body = [
+      h('img', { src: c.img, alt: '', width: 104, height: 152, loading: 'lazy', decoding: 'async' }),
+      h('span', { class: 'drop-name' }, `#${pad3(c.id)} ${c.name}`),
+      h('span', { class: 'drop-tier' }, dot, c.rarity),
+    ];
+    return h('li', null, link
+      ? h('a', { class: 'drop-card', href: link.url, target: '_blank', rel: 'noopener', 'aria-label': label }, ...body)
+      : h('div', { class: 'drop-card', 'aria-label': label }, ...body));
+  }));
 }
 
 /* ---------- modal ---------- */

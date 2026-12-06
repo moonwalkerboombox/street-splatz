@@ -526,7 +526,7 @@ test('the owner page makes no sound and never touches Web Audio', async ({ page,
 
 /* ---------- found in review ---------- */
 
-test('the crank is still heard after a long wait for the wallet', async ({ page, who }) => {
+test('the crank sound is a short turn, quiet for the rest of a long wait for the wallet', async ({ page, who }) => {
   // The page's clock is stood in for, so half a minute can pass at once. Web Audio keeps its own real time.
   await page.clock.install();
   await listen(page);
@@ -539,9 +539,11 @@ test('the crank is still heard after a long wait for the wallet', async ({ page,
   await page.clock.fastForward(30_000);
   await expect(title(page)).toHaveText('THE MACHINE IS CRANKING');
   await expect(page.locator('#crank')).toHaveClass(/spin/);
-  // A crank that is still going keeps adding teeth, ten a second.
+  // The handle still spins, but the sound stopped by itself after a short turn: no new teeth (ten a second
+  // while it runs). A crank rumbling through the whole wallet wait was annoying on a phone.
   const before = (await audio(page)).sources;
-  await expect.poll(async () => (await audio(page)).sources - before, { timeout: 5000 }).toBeGreaterThan(20);
+  await page.waitForTimeout(1500);
+  expect((await audio(page)).sources - before).toBeLessThan(3);
   expect(await story(page)).toEqual(['coinPick', 'coinDrop', 'crankLoop']);
 
   // And it still stops with the pull.

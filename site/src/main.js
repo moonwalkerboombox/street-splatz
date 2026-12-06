@@ -114,12 +114,25 @@ function syncOpenView() {
   if (view === 'approve' && priceMoved) showApprove(`The price changed. A pull is now ${eth(m.price)}.`);
 }
 
+// Which cards are pulled comes from the machine itself (every card, ever), so the row never depends on a log search.
+// The recent pulls, where the network gives them, only put the newest first.
+let recentOrder = [];
+function showDrops() {
+  const m = S.machine;
+  if (!m) return;
+  const pulled = S.data.cards.filter((c) => chain.isPulled(m, c.id)).map((c) => c.id);
+  const set = new Set(pulled);
+  const recent = recentOrder.filter((id) => set.has(id));
+  const rest = pulled.filter((id) => !recent.includes(id)).reverse();
+  ui.renderDrops([...recent, ...rest], S.cardById, { tokenLink, collectionLink });
+}
 async function loadDrops() {
+  showDrops();
   try {
-    ui.renderDrops(await chain.recentPulls(), S.cardById, wallet.shortAddress);
+    recentOrder = (await chain.recentPulls(24)).map((p) => p.id);
+    showDrops();
   } catch (err) {
-    console.info('recent pulls strip skipped', err?.shortMessage || err);
-    $('drops').hidden = true;
+    console.info('recent pulls order skipped', err?.shortMessage || err);
   }
 }
 
@@ -196,7 +209,7 @@ function render() {
   $('ex1').textContent = e1; $('ex2').textContent = e2; $('ex3').textContent = e3;
 
   // gallery and odds
-  ui.renderGallery(S.data.cards, pulledIds);
+  ui.renderGallery(S.data.cards, pulledIds, tokenLink);
   $('gallerySub').textContent = sold
     ? `All ${S.total} Genesis Splatz. Every one has been pulled.`
     : `All ${S.total} Genesis Splatz. Pulled ones are revealed. The rest are still in The Machine.`;

@@ -61,8 +61,11 @@
     <button type="button" class="notice-btn" id="retryBtn">Retry</button>
   </div>
 
-  <section class="drops" id="drops" aria-label="Recent pulls" hidden>
-    <div class="drops-label">Fresh off The Machine</div>
+  <section class="drops" id="drops" aria-labelledby="dropsHead" hidden>
+    <div class="drops-top">
+      <h2 class="drops-label" id="dropsHead">Pulled so far</h2>
+      <a class="drops-all" id="dropsAll" target="_blank" rel="noopener" hidden>See them on OpenSea</a>
+    </div>
     <ul class="drops-list" id="dropsList"></ul>
   </section>
 
