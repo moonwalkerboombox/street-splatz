@@ -67,7 +67,11 @@ export async function pull({ walletClient, account, price, onSent, shouldSend })
   // Dry run first so a revert comes back with its name instead of a vague wallet error.
   await publicClient.simulateContract({ ...contract, functionName: 'pull', value: price, account });
   if (shouldSend && !shouldSend()) throw Object.assign(new Error('stopped before sending'), { kind: 'stopped' });
-  const hash = await walletClient.writeContract({ ...contract, functionName: 'pull', value: price, account, chain, gas: PULL_GAS_LIMIT });
+  // A smart wallet (an account with code, such as a Coinbase Wallet upgraded with EIP-7702) sends through its own
+  // service, which sets its own limits and may refuse or mishandle a limit set by the page. Only plain wallets get one.
+  let smart = false;
+  try { const code = await publicClient.getCode({ address: account }); smart = !!code && code !== '0x'; } catch (err) { console.warn(err); }
+  const hash = await walletClient.writeContract({ ...contract, functionName: 'pull', value: price, account, chain, ...(smart ? {} : { gas: PULL_GAS_LIMIT }) });
   onSent?.(hash);
   let receipt;
   try {
