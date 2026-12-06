@@ -11,7 +11,7 @@ import { $, h } from './ui.js';
 import { addressUrl, chainInfo, chainKey, contractAddress, preview, txUrl } from './config.js';
 import { panelMode, setupCreate } from './create.js';
 
-const A = { owner: null, machine: null, balance: null, session: null, busy: false };
+const A = { owner: null, machine: null, balance: null, session: null, busy: false, pending: null };
 const same = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const isOwner = () => same(A.owner, A.session?.account);
 
@@ -41,6 +41,11 @@ function render() {
   $('adWithdraw').disabled = !ok || !A.balance;
   $('adConnect').disabled = !contractAddress;
   $('adConnect').hidden = !!A.session;
+  // The question for the action waiting on the owner's yes, shown on the page. Wallet browsers often block
+  // window.confirm without a word, so the page never uses it.
+  if (A.pending && (!isOwner() || A.busy)) A.pending = null;
+  $('adConfirm').hidden = !A.pending;
+  $('adConfirmText').textContent = A.pending?.question || '';
 }
 
 async function refresh() {
@@ -82,9 +87,17 @@ async function connect() {
     w.icon ? h('img', { src: w.icon, alt: '', width: 32, height: 32 }) : null, h('span', null, w.name))));
 }
 
-// Confirm, send, wait for the receipt, report, re-read.
-async function act(question, done, functionName, args = []) {
-  if (!isOwner() || A.busy || !window.confirm(question)) return;
+// Asks on the page first. The action runs only after Yes, do it.
+function act(question, done, functionName, args = []) {
+  if (!isOwner() || A.busy) return;
+  A.pending = { question, run: () => send(done, functionName, args) };
+  render();
+  $('adConfirmYes').focus();
+}
+
+// Send, wait for the receipt, report, re-read.
+async function send(done, functionName, args) {
+  if (!isOwner() || A.busy) return;
   A.busy = true; render();
   let hash;
   try {
@@ -110,6 +123,8 @@ async function act(question, done, functionName, args = []) {
 }
 
 $('adRefresh').addEventListener('click', refresh);
+$('adConfirmYes').addEventListener('click', () => { const p = A.pending; A.pending = null; render(); p?.run(); });
+$('adConfirmNo').addEventListener('click', () => { A.pending = null; render(); log('Cancelled. Nothing changed.'); });
 $('adConnect').addEventListener('click', connect);
 $('adOpen').addEventListener('click', () => act('Open the sale? Anyone will be able to pull.', 'The sale is open.', 'setSaleOpen', [true]));
 $('adClose').addEventListener('click', () => act('Close the sale? Nobody will be able to pull until you open it again.', 'The sale is closed.', 'setSaleOpen', [false]));

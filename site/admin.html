@@ -129,6 +129,13 @@
       <button type="submit" class="mbtn bl" id="adSetPrice" disabled>Set price</button>
     </form>
     <button type="button" class="mbtn p" id="adWithdraw" disabled>Withdraw</button>
+    <div class="admin-confirm" id="adConfirm" role="alertdialog" aria-labelledby="adConfirmText" hidden>
+      <p id="adConfirmText"></p>
+      <div class="admin-actions">
+        <button type="button" class="mbtn p" id="adConfirmYes">Yes, do it</button>
+        <button type="button" class="mbtn s" id="adConfirmNo">Cancel</button>
+      </div>
+    </div>
   </section>
 
   <section class="admin-card" aria-labelledby="adLogHead">

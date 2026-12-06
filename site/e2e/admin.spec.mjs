@@ -6,8 +6,14 @@ import { LIVE_URL } from './ports.mjs';
 
 const CONTROLS = ['#adOpen', '#adClose', '#adPriceInput', '#adSetPrice', '#adWithdraw'];
 
+async function yes(page) {
+  await expect(page.locator('#adConfirm')).toBeVisible();
+  await page.locator('#adConfirmYes').click();
+}
+
 async function openAdmin(page, account) {
-  page.on('dialog', (d) => d.accept());
+  // Wallet browsers often block pop-up questions. The page must work without them, so any that appears is refused.
+  page.on('dialog', (d) => d.dismiss());
   await addWallet(page, account);
   await page.goto(`${LIVE_URL}/admin`);
   await expect(page.locator('#adSale')).toHaveText('Open');
@@ -26,21 +32,25 @@ test('j. the owner can close and open the sale, set the price and withdraw', asy
   await expect(page.locator('#adLeft')).toHaveText('98');
 
   await page.locator('#adClose').click();
+  await yes(page);
   await expect(page.locator('#adSale')).toHaveText('Closed');
   expect(await read('saleOpen')).toBe(false);
   await expect(page.locator('#adClose')).toBeDisabled();
 
   await page.locator('#adOpen').click();
+  await yes(page);
   await expect(page.locator('#adSale')).toHaveText('Open');
   expect(await read('saleOpen')).toBe(true);
 
   await page.locator('#adPriceInput').fill('0.0005');
   await page.locator('#adSetPrice').click();
+  await yes(page);
   await expect(page.locator('#adPrice')).toHaveText('0.0005 ETH');
   expect(await read('price')).toBe(parseEther('0.0005'));
 
   const before = await client.getBalance({ address: who.owner });
   await page.locator('#adWithdraw').click();
+  await yes(page);
   await expect(page.locator('#adBalance')).toHaveText('0 ETH');
   expect(await client.getBalance({ address: machineAddress() })).toBe(0n);
   const gained = await client.getBalance({ address: who.owner }) - before;
@@ -51,6 +61,17 @@ test('j. the owner can close and open the sale, set the price and withdraw', asy
   await expect(page.locator('#adLog')).toContainText('Withdrawn to the owner wallet.');
   expect((await wallet(page)).sent).toHaveLength(4);
   expect(problems).toEqual([]);
+});
+
+test('j. Cancel on the page sends nothing', async ({ page, who }) => {
+  await openAdmin(page, who.owner);
+  await page.locator('#adClose').click();
+  await expect(page.locator('#adConfirmText')).toHaveText('Close the sale? Nobody will be able to pull until you open it again.');
+  await page.locator('#adConfirmNo').click();
+  await expect(page.locator('#adConfirm')).toBeHidden();
+  await expect(page.locator('#adLog')).toContainText('Cancelled. Nothing changed.');
+  expect((await wallet(page)).sent).toHaveLength(0);
+  expect(await read('saleOpen')).toBe(true);
 });
 
 test('j. a wallet that is not the owner sees locked controls', async ({ page, who }) => {

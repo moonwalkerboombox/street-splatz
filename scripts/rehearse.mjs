@@ -232,7 +232,7 @@ async function newPage(browser, account) {
   await page.route(/^https:\/\/([a-z-]+\.)?base\.org\//, (route) => route.abort());
   const problems = [];
   page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
-  page.on('dialog', (d) => d.accept());
+  page.on('dialog', (d) => d.dismiss());
   await page.addInitScript(installMockWallet, { rpcUrl: RPC, chainId: CHAIN_ID, account });
   await routeGateways(page);
   return { page, context, problems };
@@ -416,6 +416,7 @@ async function main() {
     await owner.page.locator('#adConnect').click();
     await owner.page.locator('#adAccount', { hasText: 'is the owner.' }).waitFor();
     await owner.page.locator('#adOpen').click();
+    await owner.page.locator('#adConfirmYes').click();
     await owner.page.locator('#adSale', { hasText: 'Open' }).waitFor({ timeout: 60_000 });
     check('the sale is open on chain', (await readAt(machine, 'machineState'))[2] === true);
 
@@ -464,6 +465,7 @@ async function main() {
     const beforeWithdraw = await balance(OWNER);
     const blockBefore = await client.getBlockNumber({ cacheTime: 0 });
     await owner.page.locator('#adWithdraw').click();
+    await owner.page.locator('#adConfirmYes').click();
     await owner.page.locator('#adBalance', { hasText: '0 ETH' }).waitFor({ timeout: 60_000 });
     const afterWithdraw = await balance(OWNER);
     const [withdrawTx] = await ownerTxCost(blockBefore + 1n, await client.getBlockNumber({ cacheTime: 0 }));
@@ -474,6 +476,7 @@ async function main() {
 
     // 6. Close the sale, and a pull is refused.
     await owner.page.locator('#adClose').click();
+    await owner.page.locator('#adConfirmYes').click();
     await owner.page.locator('#adSale', { hasText: 'Closed' }).waitFor({ timeout: 60_000 });
     check('the sale is closed on chain', (await readAt(machine, 'machineState'))[2] === false);
     let refusedWith = null;
