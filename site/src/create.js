@@ -186,15 +186,31 @@ async function connect() {
   if (!wallets.length) return status('bad', 'No wallet found in this browser. Open this page in your wallet app, or add a wallet to this browser.');
   const use = async (w) => {
     $('cwWallets').replaceChildren();
+    // Listen first, so an approval that lands after the request call gives up still connects.
+    if (!listening.has(w.provider)) listening.add(w.provider), w.provider.on?.('accountsChanged', ([next] = []) => {
+      setSession(w.provider, next || null);
+      if (next) status('ok', `Connected ${wallet.shortAddress(next)}.`);
+      render();
+    });
     try {
       const [account] = await w.provider.request({ method: 'eth_requestAccounts' });
       if (!account) throw new Error('no account');
       setSession(w.provider, account);
-      w.provider.on?.('accountsChanged', ([next]) => { setSession(w.provider, next || null); });
       status('ok', `Connected ${wallet.shortAddress(account)}.`);
     } catch (err) {
       console.warn(err);
-      status('bad', errorKind(err) === 'rejected' ? 'You closed the wallet request. Nothing was sent.' : 'The wallet did not connect. Try again.');
+      // Some wallets close their approval window and report a refusal even after the owner approved.
+      // Ask quietly whether the site is connected anyway before showing an error.
+      const [already] = (await w.provider.request({ method: 'eth_accounts' }).catch(() => null)) || [];
+      if (already) {
+        setSession(w.provider, already);
+        status('ok', `Connected ${wallet.shortAddress(already)}.`);
+      } else {
+        const detail = `(Wallet said ${err?.code ?? 'no code'}: ${String(err?.shortMessage || err?.message || err).slice(0, 160)})`;
+        status('bad', errorKind(err) === 'rejected'
+          ? 'The wallet reported the request as closed. Nothing was sent. Unlock the wallet, then try again.'
+          : 'The wallet did not connect. Try again.', detail);
+      }
     }
     render();
   };
@@ -202,6 +218,8 @@ async function connect() {
   $('cwWallets').replaceChildren(...wallets.map((w) => h('button', { type: 'button', class: 'wopt', onclick: () => use(w) },
     w.icon ? h('img', { src: w.icon, alt: '', width: 32, height: 32 }) : null, h('span', null, w.name))));
 }
+
+const listening = new WeakSet();
 
 function setSession(provider, account) {
   C.session = account ? { provider, account: getAddress(account) } : null;
