@@ -21,7 +21,8 @@ const env = import.meta.env;
 /* global __BUILD_REHEARSAL_RPC__ */
 export const rehearsalRpc = typeof __BUILD_REHEARSAL_RPC__ === 'string' ? __BUILD_REHEARSAL_RPC__ : '';
 if (rehearsalRpc) CHAINS.base.rpc = rehearsalRpc;
-const key = CHAINS[env.VITE_CHAIN] ? env.VITE_CHAIN : 'base';
+// Any capitalization, and stray spaces, are accepted (scripts/check-build-env.mjs refuses anything else).
+const key = Object.keys(CHAINS).find((k) => k.toLowerCase() === String(env.VITE_CHAIN || '').trim().toLowerCase()) || 'base';
 const rawAddress = (env.VITE_CONTRACT_ADDRESS || '').trim();
 const validAddress = isAddress(rawAddress, { strict: false });
 if (rawAddress && !validAddress) {

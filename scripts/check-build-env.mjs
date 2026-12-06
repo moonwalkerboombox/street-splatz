@@ -19,7 +19,10 @@ for (const name of ['.env', '.env.local', '.env.production', '.env.production.lo
 }
 const get = (name) => (process.env[name] ?? fromFiles[name] ?? '').trim();
 
-const chain = get('VITE_CHAIN') || 'base';
+// Any capitalization is accepted (a phone may type "Base"). The site reads it the same way (site/src/config.js).
+const CHAIN_KEYS = ['base', 'baseSepolia', 'anvil'];
+const rawChain = get('VITE_CHAIN') || 'base';
+const chain = CHAIN_KEYS.find((k) => k.toLowerCase() === rawChain.toLowerCase()) || rawChain;
 const address = get('VITE_CONTRACT_ADDRESS');
 const siteUrl = (process.env.SITE_URL || '').trim();
 const problems = [];
