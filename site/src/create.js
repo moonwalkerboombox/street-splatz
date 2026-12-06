@@ -67,8 +67,10 @@ export function checkAll(input) {
 // status: 'asked' (the wallet was asked and never answered), 'sent' (a hash, not confirmed yet),
 // 'created' (confirmed, not read back yet) or 'checked' (read back and shown).
 const STORE = 'splatz.create.records';
-const loadAll = () => { try { return JSON.parse(localStorage.getItem(STORE) || '{}') || {}; } catch { return {}; } };
-const saveAll = (all) => { try { localStorage.setItem(STORE, JSON.stringify(all)); } catch { /* private window */ } };
+// A copy in memory keeps the lock for this visit when the browser blocks site storage.
+let memory = {};
+const loadAll = () => { try { const raw = localStorage.getItem(STORE); if (raw === null) return { ...memory }; return (memory = JSON.parse(raw) || {}); } catch { return { ...memory }; } };
+const saveAll = (all) => { memory = all; try { localStorage.setItem(STORE, JSON.stringify(all)); } catch { /* private window */ } };
 const recordFor = (key) => (key ? loadAll()[key] || null : null);
 const saveRecord = (rec) => { const all = loadAll(); all[rec.network] = { ...rec, at: Date.now() }; saveAll(all); };
 const forgetRecord = (key) => { const all = loadAll(); delete all[key]; saveAll(all); };
@@ -485,6 +487,8 @@ async function send() {
   let hash;
   let asked = false;
   let prior = null;
+  let sentOk = false;
+  let appeared = false;
   let planned = null;
   let salt = null;
   try {
@@ -530,6 +534,7 @@ async function send() {
       });
     }
     // From here on the page never sends another request for this network by itself.
+    sentOk = true;
     saveRecord({ network: net.key, status: 'sent', hash, from: account, planned, salt, values: encodeValues(values) });
     $('cwAnother').checked = false;
     C.reviewed = null;
@@ -567,13 +572,17 @@ async function send() {
     const kind = kindOf(err);
     const L = net.label;
     if (kind === 'reverted') {
-      // Nothing was created, so the same details may be sent again.
-      forgetRecord(net.key);
+      // Nothing was created, so the same details may be sent again. A machine this browser knew of before stays known.
+      if (prior && (prior.status === 'created' || prior.status === 'checked')) saveRecord(prior); else forgetRecord(net.key);
       C.reviewed = values;
-    } else if (!hash && asked && ['rejected', 'funds', 'network', 'unauthorized'].includes(kind)) {
-      // The wallet said no, so nothing went out. Put back what this browser knew before this attempt.
-      if (prior) saveRecord(prior); else forgetRecord(net.key);
-    } else if (!hash && asked && recordFor(net.key)?.status !== 'sent') {
+    } else if (!sentOk && asked && ['rejected', 'funds', 'network', 'unauthorized'].includes(kind)) {
+      // The wallet said no, so nothing should have gone out. Some wallets say no after sending, so look once.
+      if (planned && await machineAt(readerFor(net), planned, null, 1)) {
+        appeared = true;
+        $('cwAnother').checked = false;
+        C.reviewed = null;
+      } else if (prior) saveRecord(prior); else forgetRecord(net.key);
+    } else if (!sentOk && asked) {
       // The wallet was asked and the page never heard back. Some wallets send anyway.
       saveRecord({ network: net.key, status: 'asked', from: account, planned, salt, values: encodeValues(values) });
       $('cwAnother').checked = false;
@@ -595,6 +604,12 @@ async function send() {
     }[kind] || (hash
       ? 'Something went wrong after sending. Do not send it again. Select Check again, or use the link.'
       : 'That did not go through. Look at your wallet\'s activity list before you try again. If it shows a recent request from this page, do not send another.');
+    if (appeared) {
+      status('bad', `Your wallet reported the request as closed, but a machine has appeared on ${L}. Do not send another. Select Check again.`);
+      C.busy = false;
+      render();
+      return;
+    }
     const faucet = kind === 'funds' && !net.mainnet && net.key === 'baseSepolia' ? link(FAUCET, 'Coinbase Developer Platform faucet') : null;
     status('bad', msg, hash ? txLink(net, hash) : null, faucet);
   }
@@ -683,7 +698,10 @@ async function recheck({ again = false } = {}) {
       try {
         receipt = await reader.getTransactionReceipt({ hash: rec.hash });
       } catch (err) {
-        if (!(err instanceof TransactionReceiptNotFoundError || (err instanceof BaseError && err.walk((e) => e instanceof TransactionReceiptNotFoundError)))) throw err;
+        const notFound = err instanceof TransactionReceiptNotFoundError || (err instanceof BaseError && err.walk((e) => e instanceof TransactionReceiptNotFoundError));
+        // Through the factory the machine's address decides it, so a hash the network cannot read does not stop the look.
+        if (!notFound && !rec.planned) throw err;
+        if (!notFound) console.warn(err);
       }
     }
     const L = net.label;
@@ -714,7 +732,9 @@ async function recheck({ again = false } = {}) {
         await found(address, rec.hash);
       } else {
         forgetRecord(net.key);
-        status('bad', 'The network turned that request down, so no machine was created. Check the details and try again.', txLink(net, rec.hash));
+        status('bad', receipt.status === 'success'
+          ? 'That transaction went through but created no machine. Check the details and try again.'
+          : 'The network turned that request down, so no machine was created. Check the details and try again.', txLink(net, rec.hash));
       }
     }
   } catch (err) {

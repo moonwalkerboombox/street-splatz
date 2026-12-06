@@ -15,6 +15,7 @@
 //                  confirms. Like the smart wallet upgrade that confirmed without creating the machine.
 //   fakeHash       the wallet sends the transaction but hands back a hash that never confirms (like a bundler's id)
 //   lateSend       the wallet sends the transaction but never answers the page (like a phone wallet that timed out)
+//   refuseAfterSend the wallet sends the transaction, then reports a refusal (code 4001)
 export function installMockWallet(cfg) {
   const realChain = '0x' + cfg.chainId.toString(16);
   const state = {
@@ -30,6 +31,7 @@ export function installMockWallet(cfg) {
     confirmNoop: !!cfg.confirmNoop,
     fakeHash: !!cfg.fakeHash,
     lateSend: !!cfg.lateSend,
+    refuseAfterSend: !!cfg.refuseAfterSend,
     connected: false,
     known: !cfg.wrongChain || cfg.onSwitch !== 'unknown',
     requests: [],
@@ -50,6 +52,7 @@ export function installMockWallet(cfg) {
     return json.result;
   };
 
+  const rpcMine = () => forward('evm_mine', []);
   const provider = {
     isMockWallet: true,
     on(name, fn) { (listeners[name] ||= []).push(fn); return provider; },
@@ -90,9 +93,10 @@ export function installMockWallet(cfg) {
             state.sent.push(hash);
             return hash;
           }
-          if (state.fakeHash || state.lateSend) {
+          if (state.fakeHash || state.lateSend || state.refuseAfterSend) {
             const real = await forward(method, params);
             state.sent.push(real);
+            if (state.refuseAfterSend) { await rpcMine(); throw fail(4001, 'User rejected the request.'); }
             if (state.lateSend) throw fail(-32603, 'Request timed out.');
             return '0x' + 'ab'.repeat(32);
           }

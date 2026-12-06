@@ -491,6 +491,33 @@ test('k. a wallet that sends but never answers: Check again finds the machine', 
   expect((await wallet(page)).sent).toHaveLength(1);
 });
 
+test('k. a wallet that reports a refusal after sending: the page sees the machine and stays locked', async ({ page, who }) => {
+  await openPanel(page, who.owner, { refuseAfterSend: true });
+  await pickNetwork(page, 'Anvil');
+  await connect(page, who.owner);
+  await $(page, 'cwCheck').click();
+  await $(page, 'cwSend').click();
+  await expect($(page, 'cwStatus')).toContainText('but a machine has appeared on Anvil. Do not send another.', { timeout: 30_000 });
+  await expect($(page, 'cwSend')).toBeHidden();
+  await $(page, 'cwRecheck').click();
+  await expect($(page, 'cwDone')).toBeVisible({ timeout: 30_000 });
+});
+
+test('k. with site storage blocked, the page still will not send twice in one visit', async ({ page, who }) => {
+  await page.addInitScript(() => {
+    const deny = () => { throw new DOMException('blocked', 'SecurityError'); };
+    Object.defineProperty(window, 'localStorage', { get: () => ({ getItem: deny, setItem: deny, removeItem: deny }) });
+  });
+  await openPanel(page, who.owner, { confirmNoop: true });
+  await pickNetwork(page, 'Anvil');
+  await connect(page, who.owner);
+  await $(page, 'cwCheck').click();
+  await $(page, 'cwSend').click();
+  await expect($(page, 'cwStatus')).toContainText('the machine is not on Anvil yet. Do not send it again.', { timeout: 30_000 });
+  await expect($(page, 'cwSend')).toBeHidden();
+  await expect($(page, 'cwForm')).toBeHidden();
+});
+
 test('k. a creation that fails on chain is reported as failed', async ({ page, who }) => {
   // Too little gas, so the network takes the transaction and it fails.
   await openPanel(page, who.owner, { txGas: 400_000 });
